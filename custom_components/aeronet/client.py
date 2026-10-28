@@ -132,16 +132,29 @@ class AeronetClient:
                             f"AERONET request rejected (HTTP {resp.status})")
                     else:
                         resp.raise_for_status()
-                        # v0.7.0 (review M1): cap the body so a malformed
-                        # multi-station response cannot balloon the event
-                        # loop's memory before the parser rejects it.
-                        raw = await resp.content.read(MAX_RESPONSE_BYTES + 1)
-                        if len(raw) > MAX_RESPONSE_BYTES:
+                        # v0.7.1: read through resp.text()/resp.read(), which
+                        # validates the chunked framing. NASA answers with
+                        # `Transfer-Encoding: chunked` and no Content-Length;
+                        # when that stream is cut, `resp.content.read(n)`
+                        # silently returns the partial body with
+                        # `content.exception() is None`, so a truncated CSV
+                        # (0-8 rows) used to be parsed and published as valid
+                        # data. resp.read() raises ClientPayloadError
+                        # ("Response payload is not completed") instead, which
+                        # the retry path below already handles.
+                        #
+                        # v0.7.0 (review M1) kept: the body is still capped so
+                        # a malformed multi-station response cannot balloon the
+                        # event loop's memory before the parser rejects it.
+                        # Without a Content-Length the cap can only be checked
+                        # after the read, hence the post-read size test.
+                        text = await resp.text(errors="replace")
+                        if len(text.encode("utf-8")) > MAX_RESPONSE_BYTES:
                             raise AeronetError(
-                                "AERONET response exceeds "
+                                f"AERONET response exceeds "
                                 f"{MAX_RESPONSE_BYTES} bytes"
                             )
-                        return raw.decode("utf-8", errors="replace")
+                        return text
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 last_err = err
                 if attempt < MAX_RETRIES:
