@@ -27,6 +27,10 @@ class _StubContent:
         return self._raw if n < 0 else self._raw[:n]
 
 
+class _StubPayloadError(_StubClientError):
+    """aiohttp.ClientPayloadError stand-in (it subclasses ClientError)."""
+
+
 class _StubResp:
     def __init__(self, status=200, body="", headers=None):
         self.status = status
@@ -48,6 +52,19 @@ class _StubResp:
         return self._body
 
 
+class _TruncatedResp(_StubResp):
+    """A response whose chunked stream was cut before the last chunk (v0.7.1).
+
+    Reproduces the real aiohttp pair verified against a local chunked server:
+    `content.read(n)` returns the buffered partial body with
+    `content.exception()` still None, while `text()` (-> `read()`) raises
+    ClientPayloadError("Response payload is not completed").
+    """
+
+    async def text(self, errors="replace"):
+        raise _StubPayloadError("Response payload is not completed")
+
+
 class _StubSession:
     def __init__(self, script):
         self.script = list(script)
@@ -64,6 +81,7 @@ class _StubSession:
 def _install_stub():
     mod = types.ModuleType("aiohttp")
     mod.ClientError = _StubClientError
+    mod.ClientPayloadError = _StubPayloadError
     mod.ClientSession = _StubSession
     mod.ClientTimeout = lambda **kw: None
     sys.modules["aiohttp"] = mod
@@ -194,6 +212,83 @@ class ClientRetryTests(unittest.TestCase):
 
     def test_oversized_response_is_rejected_without_retry(self):
         """v0.7.0 (review M1): the body is capped before parsing."""
+        self.addCleanup(setattr, client_mod, "MAX_RESPONSE_BYTES",
+                        client_mod.MAX_RESPONSE_BYTES)
+        client_mod.MAX_RESPONSE_BYTES = 8
+        c = self._client([_StubResp(body="x" * 64)])
+        with self.assertRaises(AeronetError) as ctx:
+            _run(c._get_text("http://x"))
+        self.assertIn("exceeds", str(ctx.exception))
+        self.assertEqual(len(c._session.requests), 1)
+
+
+class TruncatedChunkedResponseTests(unittest.TestCase):
+    """v0.7.1 regression: a truncated chunked body must never be accepted.
+
+    NASA's print_web_data_v3 answers with `Transfer-Encoding: chunked` and no
+    `Content-Length`. When the stream is cut mid-body, aiohttp behaves like
+    this (verified against a local chunked server):
+
+      - `resp.content.read(n)` returns the buffered partial body and
+        `resp.content.exception()` is None -> no error, no retry;
+      - `resp.read()` (what `resp.text()` uses) raises ClientPayloadError
+        ("Response payload is not completed").
+
+    v0.7.0 switched to `resp.content.read(MAX_RESPONSE_BYTES + 1)`, which
+    therefore published a 0/4/8-row partial CSV as valid data (empty graphs).
+    These stubs reproduce exactly that pair of behaviours.
+    """
+
+    def setUp(self):
+        self._real_sleep = asyncio.sleep
+        self.spy = RetrySpy()
+        asyncio.sleep = self.spy
+        client_mod.random.random = lambda: 0.5  # deterministic jitter
+
+    def tearDown(self):
+        asyncio.sleep = self._real_sleep
+
+    def _client(self, script):
+        return AeronetClient(_StubSession(script))
+
+    def test_truncated_body_is_detected_and_retried(self):
+        """A cut chunked stream must raise, not return the partial CSV."""
+        partial = _TruncatedResp(
+            body="AERONET_Site,Date(dd:mm:yyyy)\nValladolid,02:10:2026\n"
+                 "Valladolid,02:10:2026\n"
+        )
+        c = self._client([partial, partial, partial])
+        with self.assertRaises(AeronetError) as ctx:
+            _run(c._get_text("http://x"))
+        # ClientPayloadError is an aiohttp.ClientError -> the retry path runs.
+        self.assertIn("request failed after retries", str(ctx.exception))
+        self.assertIn("payload is not completed", str(ctx.exception))
+        self.assertEqual(len(c._session.requests), MAX_RETRIES + 1)
+        self.assertEqual(self.spy.delays, [5.5, 10.5])
+
+    def test_truncated_body_is_never_returned_as_text(self):
+        """The partial body must not leak out of _get_text on any attempt."""
+        partial = _TruncatedResp(body="partial")
+        c = self._client([partial, partial, partial])
+        try:
+            out = _run(c._get_text("http://x"))
+        except AeronetError:
+            out = None
+        self.assertNotEqual(out, "partial")
+        self.assertIsNone(out)
+
+    def test_truncation_then_complete_response_recovers(self):
+        """The retry after a cut stream returns the full, valid body."""
+        c = self._client([
+            _TruncatedResp(body="AERONET_Site,Date(dd:mm:yyyy)\n"),
+            _StubResp(body="full,body"),
+        ])
+        self.assertEqual(_run(c._get_text("http://x")), "full,body")
+        self.assertEqual(len(c._session.requests), 2)
+        self.assertEqual(self.spy.delays, [5.5])
+
+    def test_size_cap_still_applied_after_read(self):
+        """v0.7.0 M1 guard kept: no Content-Length, so the cap is post-read."""
         self.addCleanup(setattr, client_mod, "MAX_RESPONSE_BYTES",
                         client_mod.MAX_RESPONSE_BYTES)
         client_mod.MAX_RESPONSE_BYTES = 8
