@@ -3,6 +3,35 @@
 All notable changes to this project are documented here.
 Releases before v0.5.0 are described in the [GitHub releases](https://github.com/pisolutions-es/ha-aeronet/releases).
 
+## [0.7.1] - 2026-10-28
+
+Hotfix for the data loss introduced in 0.7.0. Entity ids, unique_ids and
+the published state format are unchanged; no migration is needed and
+`requirements` stays empty.
+
+### Fixed
+
+- **Truncated chunked responses were accepted as valid data.** NASA's
+  `print_web_data_v3` answers with `Transfer-Encoding: chunked` and no
+  `Content-Length`. 0.7.0 (review M1) replaced `resp.text()` with
+  `resp.content.read(MAX_RESPONSE_BYTES + 1)` to cap the body, which also
+  removed the only truncation detection: when the chunked stream is cut,
+  `content.read(n)` returns the buffered partial body and
+  `content.exception()` is `None` — no error, no retry. A cut 30-day
+  response (0, 4 or 8 rows, varying per poll) was therefore parsed and
+  published as valid data, so the sensor reported a handful of stale
+  points, `daily_mean_aod` held a single day, and `recent_points_24h` /
+  `today_series` came back empty, leaving the apexcharts cards blank.
+  The client reads through `resp.text()` again, which validates the
+  chunked framing and raises `ClientPayloadError` (an
+  `aiohttp.ClientError`) on a cut stream, restoring the 0.6.x retry path.
+  The 8 MiB body cap is kept, now enforced after the read because the
+  response carries no `Content-Length`.
+- **Regression test for the truncated body** in the stdlib-only suite
+  (`tests/test_client.py`): a stub that returns the partial body from
+  `content.read(n)` while `text()` raises `ClientPayloadError` proves the
+  partial CSV is retried and never reaches the parser.
+
 ## [0.7.0] - 2026-10-28
 
 Audit of the whole integration (read-only review) plus the first-class
