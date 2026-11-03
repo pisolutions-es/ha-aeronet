@@ -20,7 +20,10 @@
           "interval_min": "Update interval (minutes)",
           "products": "Products",
           "channels": "Wavelength channels (empty = all detected)",
-          "site_list_url": "Station list source"
+          "site_list_url": "Station list source",
+          "request_timeout_total": "Request timeout (seconds, whole request)",
+          "request_timeout_connect": "Connect timeout (seconds, clamped to the request timeout)",
+          "max_retries": "Retries after a transient error (0-5)"
         }
       }
     },

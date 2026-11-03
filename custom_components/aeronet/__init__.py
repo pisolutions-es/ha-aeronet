@@ -13,7 +13,10 @@ from .const import (
     CONF_EMAIL,
     CONF_INTERVAL_MIN,
     CONF_LEVEL,
+    CONF_MAX_RETRIES,
     CONF_PRODUCTS,
+    CONF_REQUEST_TIMEOUT_CONNECT,
+    CONF_REQUEST_TIMEOUT_TOTAL,
     CONF_SITE,
     CONF_SITE_LIST_URL,
     DEFAULT_LEVEL,
@@ -86,6 +89,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         site=merged.get(CONF_SITE) or "",
         products=list(merged.get(CONF_PRODUCTS) or DEFAULT_PRODUCTS),
         entry_id=entry.entry_id,
+        # v0.7.2: optional per-entry HTTP budget. Absent options stay None so
+        # the client keeps its const.py defaults (no migration needed).
+        timeout_total=merged.get(CONF_REQUEST_TIMEOUT_TOTAL),
+        timeout_connect=merged.get(CONF_REQUEST_TIMEOUT_CONNECT),
+        max_retries=merged.get(CONF_MAX_RETRIES),
         # v0.7.0 (review M3): HA can identify the coordinator's entry.
         config_entry=entry,
     )
@@ -103,6 +111,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 or DEFAULT_PRODUCTS),
             CONF_CHANNELS: list(merged.get(CONF_CHANNELS) or []),
             CONF_SITE_LIST_URL: sites_url,
+            # v0.7.2: HTTP budget overrides (None = integration default).
+            CONF_REQUEST_TIMEOUT_TOTAL: merged.get(CONF_REQUEST_TIMEOUT_TOTAL),
+            CONF_REQUEST_TIMEOUT_CONNECT: merged.get(
+                CONF_REQUEST_TIMEOUT_CONNECT),
+            CONF_MAX_RETRIES: merged.get(CONF_MAX_RETRIES),
             # Station changes are persisted to entry.data by the select
             # entity (which fires this listener) but applied through
             # set_site(); the listener must not fetch a second time.
@@ -249,10 +262,18 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     new_email = merged.get(CONF_EMAIL, "")
     new_level = merged.get(CONF_LEVEL, DEFAULT_LEVEL)
     new_interval = int(merged.get(CONF_INTERVAL_MIN, 60))
+    # v0.7.2: the HTTP budget is applied in place, like email/level/interval
+    # (a coordinator rebuild would drop the failure streak and the backoff).
+    new_timeout_total = merged.get(CONF_REQUEST_TIMEOUT_TOTAL)
+    new_timeout_connect = merged.get(CONF_REQUEST_TIMEOUT_CONNECT)
+    new_max_retries = merged.get(CONF_MAX_RETRIES)
     changed = (
         new_email != snap.get(CONF_EMAIL, "")
         or new_level != snap.get(CONF_LEVEL, DEFAULT_LEVEL)
         or new_interval != snap.get(CONF_INTERVAL_MIN, 60)
+        or new_timeout_total != snap.get(CONF_REQUEST_TIMEOUT_TOTAL)
+        or new_timeout_connect != snap.get(CONF_REQUEST_TIMEOUT_CONNECT)
+        or new_max_retries != snap.get(CONF_MAX_RETRIES)
     )
     # A station-only change fires this listener because the select entity
     # persists entry.data, but the select already re-polls via set_site();
@@ -263,6 +284,9 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
         email=new_email,
         level=new_level,
         interval_min=new_interval,
+        timeout_total=new_timeout_total,
+        timeout_connect=new_timeout_connect,
+        max_retries=new_max_retries,
     )
     # v0.7.0 (review H2): refresh the snapshot with what was just applied.
     # It used to stay at the setup-time values, so every later save
@@ -271,4 +295,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     snap[CONF_EMAIL] = new_email
     snap[CONF_LEVEL] = new_level
     snap[CONF_INTERVAL_MIN] = new_interval
+    snap[CONF_REQUEST_TIMEOUT_TOTAL] = new_timeout_total
+    snap[CONF_REQUEST_TIMEOUT_CONNECT] = new_timeout_connect
+    snap[CONF_MAX_RETRIES] = new_max_retries
     await coord.async_refresh()

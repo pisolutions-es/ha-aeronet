@@ -16,7 +16,10 @@ from .const import (
     CONF_EMAIL,
     CONF_INTERVAL_MIN,
     CONF_LEVEL,
+    CONF_MAX_RETRIES,
     CONF_PRODUCTS,
+    CONF_REQUEST_TIMEOUT_CONNECT,
+    CONF_REQUEST_TIMEOUT_TOTAL,
     CONF_SITE,
     CONF_SITE_LIST_URL,
     DEFAULT_INTERVAL_MIN,
@@ -26,7 +29,10 @@ from .const import (
     DOMAIN,
     ENTRY_VERSION,
     LEVELS,
+    MAX_RETRIES,
     PRODUCTS,
+    REQUEST_TIMEOUT_CONNECT,
+    REQUEST_TIMEOUT_TOTAL,
     SITE_LIST_URL,
     SITE_LIST_URL_OPTIONS,
 )
@@ -274,6 +280,22 @@ class AeronetOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    # v0.7.2: HTTP budget knobs. Defaults are the integration
+                    # constants, so an untouched dialog keeps current behavior.
+                    vol.Optional(
+                        CONF_REQUEST_TIMEOUT_TOTAL,
+                        default=cur.get(CONF_REQUEST_TIMEOUT_TOTAL,
+                                        REQUEST_TIMEOUT_TOTAL),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=5, max=300)),
+                    vol.Optional(
+                        CONF_REQUEST_TIMEOUT_CONNECT,
+                        default=cur.get(CONF_REQUEST_TIMEOUT_CONNECT,
+                                        REQUEST_TIMEOUT_CONNECT),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1, max=300)),
+                    vol.Optional(
+                        CONF_MAX_RETRIES,
+                        default=cur.get(CONF_MAX_RETRIES, MAX_RETRIES),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
                 }
             ),
         )

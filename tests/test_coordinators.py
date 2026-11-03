@@ -347,6 +347,30 @@ class OptionsListenerRefreshTests(unittest.TestCase):
         calls = self._run(data, {}, self._snapshot())
         self.assertEqual(calls, [])
 
+    def test_http_budget_change_configures_and_refreshes(self):
+        """v0.7.2: the three new options are applied in place, so the
+        failure streak and the backoff survive an options save."""
+        data = {"email": "", "level": "1.5", "interval_min": 60,
+                "products": ["AOD"], "request_timeout_total": 30,
+                "request_timeout_connect": 5, "max_retries": 1}
+        calls = self._run(data, {}, self._snapshot())
+        self.assertEqual(calls[0][0], "configure")
+        self.assertEqual(calls[0][1]["timeout_total"], 30)
+        self.assertEqual(calls[0][1]["timeout_connect"], 5)
+        self.assertEqual(calls[0][1]["max_retries"], 1)
+        self.assertIn(("refresh",), calls)
+
+    def test_absent_http_budget_keeps_defaults(self):
+        """An entry created before v0.7.2 carries no budget options: they must
+        reach configure() as None (integration defaults), not as zeros."""
+        data = {"email": "", "level": "2.0", "interval_min": 60,
+                "products": ["AOD"]}
+        calls = self._run(data, {}, self._snapshot())
+        self.assertEqual(calls[0][0], "configure")
+        self.assertIsNone(calls[0][1]["timeout_total"])
+        self.assertIsNone(calls[0][1]["timeout_connect"])
+        self.assertIsNone(calls[0][1]["max_retries"])
+
 
 def _noop_coro():
     async def _n():
