@@ -3,6 +3,61 @@
 All notable changes to this project are documented here.
 Releases before v0.5.0 are described in the [GitHub releases](https://github.com/pisolutions-es/ha-aeronet/releases).
 
+## [0.7.2] - 2026-11-03
+
+Resilience and log-noise fix for a full NASA outage. Entity ids, unique_ids,
+the published state format and the config-entry schema are unchanged; no
+migration is needed and `requirements` stays empty.
+
+### Fixed
+
+- **A dead host no longer burns the retry budget.** `aeronet.gsfc.nasa.gov`
+  resolved normally but accepted no TCP connection from the LAN (the CGI
+  timed out at 40 s), and `client.py` still ran `MAX_RETRIES + 1` attempts
+  with exponential backoff on every poll: three doomed requests and ~60 s of
+  poll latency per product. A refused connection (`ClientConnectorError`) or
+  an expired connect phase (`ConnectionTimeoutError`) now fails immediately.
+  Retries are kept where a second attempt can genuinely help: 429, 5xx and
+  read/body errors (`ClientPayloadError` on a cut chunked stream).
+- **Exponential poll backoff (circuit breaker).** After
+  `FAILURE_ISSUE_THRESHOLD` (3) consecutive failed polls the coordinator
+  hands HA an `UpdateFailed(retry_after=...)`, so the next poll is scheduled
+  2 h, 4 h, then 6 h out (for the default 60-minute cadence) instead of
+  retrying every configured cycle. The delay doubles per failure, is capped
+  at 6 h and is never shorter than the configured interval. The first
+  successful poll restores the configured cadence and resets the counter;
+  `update_interval` itself is never mutated, so a recovered entry returns to
+  exactly what the user configured.
+- **One log line per state instead of one per poll.** The per-product fetch
+  failure warnings (AOD, SDA, daily, inversions) were demoted to `debug`:
+  they fired on every poll and, together with HA's own transition line, made
+  up the 88 warnings accumulated in `system_log` during the outage. The
+  coordinator now logs a single `warning` when it enters the failed state, a
+  single `info` when it recovers (with the number of failed polls), and
+  `debug` for every further failed poll. The `api_failing` repair issue is
+  raised once per outage instead of being re-created every cycle.
+
+### Added
+
+- **Per-entry HTTP budget** in the options dialog: *Request timeout*
+  (5–300 s, default 60), *Connect timeout* (1–300 s, default 15, clamped to
+  the request timeout) and *Retries after a transient error* (0–5, default
+  2). Absent options fall back to the `const.py` defaults, so existing
+  entries behave exactly as before and need no migration.
+- `scripts/live_check_failfast.py` — checks the fail-fast classification
+  against the real aiohttp (refused port, TEST-NET connect timeout, and a
+  503 that must still be retried).
+
+### Tests
+
+- Stdlib suite (`python3 -m unittest discover -s tests -t .`): 233 tests.
+  New coverage for the fail-fast paths, the configurable budget, the backoff
+  schedule (threshold, doubling, 6 h cap, long configured intervals), the
+  restore-on-recovery path, the single-warning/single-info logging contract
+  and the options wiring.
+- Real-HA suite (`tests_ha/test_resilience.py`, HA 2026.10.4): asserts the
+  backoff contract through the real `DataUpdateCoordinator`/`UpdateFailed`.
+
 ## [0.7.1] - 2026-10-28
 
 Hotfix for the data loss introduced in 0.7.0. Entity ids, unique_ids and

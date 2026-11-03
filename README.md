@@ -52,6 +52,30 @@ appear in the HACS explorer.
 - **Station list source** (options dialog): active stations (v3921, default)
   or the full historical list. Changing it reloads the integration entry
   (the site-list coordinator is rebound).
+- **HTTP budget** (options dialog, v0.7.2): *Request timeout* (5–300 s,
+  default 60), *Connect timeout* (1–300 s, default 15, clamped to the request
+  timeout) and *Retries after a transient error* (0–5, default 2). Absent
+  options keep the integration defaults, so existing entries need no
+  migration.
+
+### During a NASA outage (v0.7.2)
+
+The web service occasionally stops accepting connections altogether. The
+integration now degrades instead of hammering it:
+
+- **Fail fast**: a refused connection or an expired *connect* phase is not
+  retried (retries stay for 429, 5xx and truncated/cut bodies), so a dead
+  host costs one connect timeout instead of three.
+- **Circuit breaker**: the first `FAILURE_ISSUE_THRESHOLD` (3) consecutive
+  failures keep the configured interval; from there the effective poll delay
+  doubles per failure (2 h → 4 h → 6 h for the default 60-minute cadence),
+  capped at 6 h and never shorter than the configured interval. The first
+  successful poll restores the configured cadence and resets the counter.
+- **One log line per state**: `warning` when entering the failed state,
+  `info` on recovery, `debug` for the following failed polls. The
+  `api_failing` repair is raised once per outage.
+- **Sensors** still report `unavailable` during the outage — no value is
+  invented, interpolated or carried over from an older poll.
 
 ### Available Products
 - **AOD** (Aerosol Optical Depth): Direct-sun measurements, all points and daily averages
