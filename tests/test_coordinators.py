@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
 import os
 import sys
 import types
@@ -450,6 +451,256 @@ class RepairIssueBehaviorTests(unittest.TestCase):
         coord = self._coord({})
         self.assertEqual(coord._issue_id,
                          f"api_failing_{self.ENTRY_ID}")
+
+
+class BackoffScheduleTests(unittest.TestCase):
+    """v0.7.2: pure backoff math (x2 per failure past the threshold, 6 h cap)."""
+
+    def test_none_below_threshold(self):
+        for failures in range(0, 3):
+            self.assertIsNone(coordinators.backoff_seconds(
+                3600, failures, threshold=3, cap_seconds=21600))
+
+    def test_doubles_from_threshold(self):
+        # 60-minute interval: 2 h, 4 h, then the 6 h cap.
+        self.assertEqual(coordinators.backoff_seconds(
+            3600, 3, threshold=3, cap_seconds=21600), 7200.0)
+        self.assertEqual(coordinators.backoff_seconds(
+            3600, 4, threshold=3, cap_seconds=21600), 14400.0)
+        self.assertEqual(coordinators.backoff_seconds(
+            3600, 5, threshold=3, cap_seconds=21600), 21600.0)
+        self.assertEqual(coordinators.backoff_seconds(
+            3600, 6, threshold=3, cap_seconds=21600), 21600.0)
+
+    def test_cap_holds_for_an_endless_outage(self):
+        self.assertEqual(coordinators.backoff_seconds(
+            60, 10 ** 6, threshold=3, cap_seconds=21600), 21600.0)
+
+    def test_cap_never_shortens_a_longer_configured_interval(self):
+        # A 10 h configured interval is already past the 6 h cap: an outage
+        # must not make polling faster than the user asked for.
+        self.assertEqual(coordinators.backoff_seconds(
+            36000, 3, threshold=3, cap_seconds=21600), 36000.0)
+
+
+class CircuitBreakerTests(unittest.TestCase):
+    """v0.7.2: consecutive failed polls back the coordinator off.
+
+    Driven through the real ``_async_update_data`` path with a scripted
+    failing client, asserting the ``retry_after`` HA receives (the effective
+    poll delay) rather than internal counters.
+    """
+
+    THRESHOLD = coordinators.AeronetDataCoordinator.FAILURE_ISSUE_THRESHOLD
+    FAILING = {
+        ("data", 7): parsers.AeronetError(
+            "request failed (host unreachable, not retried): "
+            "Connection timeout to host https://aeronet.gsfc.nasa.gov/"),
+        ("daily", 7): parsers.AeronetError(
+            "request failed (host unreachable, not retried): "
+            "Connection timeout to host https://aeronet.gsfc.nasa.gov/"),
+    }
+    OK = {("data", 7): _data(True), ("daily", 7): _data(True)}
+
+    def setUp(self):
+        from homeassistant.helpers import issue_registry as ir
+        ir.created_issues.clear()
+
+    def _coord(self, interval_min=60):
+        coord = coordinators.AeronetDataCoordinator.__new__(
+            coordinators.AeronetDataCoordinator)
+        coord._products = ["AOD"]
+        coord._email = ""
+        coord._level = "1.5"
+        coord.site = "Valladolid"
+        coord.data = None
+        coord._session = None
+        coord._entry_id = "E1"
+        coord._consecutive_failures = 0
+        coord._configured_interval = dt.timedelta(minutes=interval_min)
+        coord.update_interval = coord._configured_interval
+        coord._timeout_total = None
+        coord._timeout_connect = None
+        coord._max_retries = None
+        coord.hass = types.SimpleNamespace()
+        self._script(coord, self.FAILING)
+        return coord
+
+    def _script(self, coord, results):
+        orig = coordinators.AeronetClient
+        coordinators.AeronetClient = lambda *a, **k: FakeClient(results)
+        self.addCleanup(setattr, coordinators, "AeronetClient", orig)
+
+    def _poll(self, coord):
+        """One poll; returns the UpdateFailed (with retry_after) or None."""
+        try:
+            asyncio.run(coord._async_update_data())
+        except coordinators.UpdateFailed as err:
+            return err
+        return None
+
+    def test_no_backoff_below_threshold(self):
+        coord = self._coord()
+        for _ in range(self.THRESHOLD - 1):
+            err = self._poll(coord)
+            self.assertIsNotNone(err)
+            self.assertIsNone(err.retry_after,
+                              "a transient failure must keep the cadence")
+
+    def test_backoff_starts_at_threshold_and_doubles(self):
+        coord = self._coord()
+        delays = []
+        for _ in range(5):
+            err = self._poll(coord)
+            self.assertIsNotNone(err)
+            delays.append(err.retry_after)
+        # 60-minute interval: no delay, no delay, 2 h, 4 h, 6 h (capped).
+        self.assertEqual(delays, [None, None, 7200.0, 14400.0, 21600.0])
+
+    def test_backoff_is_capped(self):
+        coord = self._coord()
+        last = None
+        for _ in range(12):
+            last = self._poll(coord).retry_after
+        self.assertEqual(last, 21600.0)
+
+    def test_backoff_scales_with_the_configured_interval(self):
+        coord = self._coord(interval_min=30)
+        for _ in range(self.THRESHOLD - 1):
+            self._poll(coord)
+        self.assertEqual(self._poll(coord).retry_after, 3600.0)
+
+    def test_first_success_restores_the_configured_interval(self):
+        coord = self._coord()
+        for _ in range(5):
+            self._poll(coord)
+        self._script(coord, self.OK)
+        self.assertIsNone(self._poll(coord))
+        self.assertEqual(coord._consecutive_failures, 0)
+        self.assertEqual(coord.update_interval,
+                         dt.timedelta(minutes=60))
+        # A later failure starts a fresh streak: no backoff on the first one.
+        self._script(coord, self.FAILING)
+        self.assertIsNone(self._poll(coord).retry_after)
+
+    def test_configure_updates_interval_and_http_budget(self):
+        coord = self._coord()
+        coord.configure(interval_min=120, timeout_total=30,
+                        timeout_connect=5, max_retries=1)
+        self.assertEqual(coord._configured_interval,
+                         dt.timedelta(minutes=120))
+        self.assertEqual(coord.update_interval, dt.timedelta(minutes=120))
+        self.assertEqual(coord._timeout_total, 30)
+        self.assertEqual(coord._timeout_connect, 5)
+        self.assertEqual(coord._max_retries, 1)
+
+    def test_http_budget_reaches_the_client(self):
+        seen = {}
+
+        class Recording(FakeClient):
+            def __init__(self, results, kwargs):
+                super().__init__(results)
+                seen.update(kwargs)
+
+        coord = self._coord()
+        coord._timeout_total = 20
+        coord._timeout_connect = 4
+        coord._max_retries = 0
+        orig = coordinators.AeronetClient
+        coordinators.AeronetClient = (
+            lambda *a, **k: Recording(self.OK, k))
+        self.addCleanup(setattr, coordinators, "AeronetClient", orig)
+        self.assertIsNone(self._poll(coord))
+        self.assertEqual(seen["timeout_total"], 20)
+        self.assertEqual(seen["timeout_connect"], 4)
+        self.assertEqual(seen["max_retries"], 0)
+
+
+class DegradedStateLoggingTests(unittest.TestCase):
+    """v0.7.2: one warning per outage, one info per recovery, debug after.
+
+    The 88 warnings in system_log came from a per-product warning on every
+    poll plus HA's own transition line. These assert the integration's share.
+    """
+
+    THRESHOLD = coordinators.AeronetDataCoordinator.FAILURE_ISSUE_THRESHOLD
+
+    def setUp(self):
+        from homeassistant.helpers import issue_registry as ir
+        ir.created_issues.clear()
+        self.coord = coordinators.AeronetDataCoordinator.__new__(
+            coordinators.AeronetDataCoordinator)
+        self.coord._products = ["AOD"]
+        self.coord._email = ""
+        self.coord._level = "1.5"
+        self.coord.site = "Valladolid"
+        self.coord.data = None
+        self.coord._session = None
+        self.coord._entry_id = "E1"
+        self.coord._consecutive_failures = 0
+        self.coord._configured_interval = dt.timedelta(minutes=60)
+        self.coord.update_interval = self.coord._configured_interval
+        self.coord._timeout_total = None
+        self.coord._timeout_connect = None
+        self.coord._max_retries = None
+        self.coord.hass = types.SimpleNamespace()
+        self._script(CircuitBreakerTests.FAILING)
+
+    def _script(self, results):
+        orig = coordinators.AeronetClient
+        coordinators.AeronetClient = lambda *a, **k: FakeClient(results)
+        self.addCleanup(setattr, coordinators, "AeronetClient", orig)
+
+    def _poll(self):
+        try:
+            asyncio.run(self.coord._async_update_data())
+        except coordinators.UpdateFailed:
+            return False
+        return True
+
+    def test_one_warning_per_outage_and_one_info_on_recovery(self):
+        with self.assertLogs(coordinators._LOGGER, level="DEBUG") as cap:
+            for _ in range(5):
+                self.assertFalse(self._poll())
+            self._script(CircuitBreakerTests.OK)
+            self.assertTrue(self._poll())
+
+        warnings = [r for r in cap.records if r.levelno == logging.WARNING]
+        infos = [r for r in cap.records if r.levelno == logging.INFO]
+        debugs = [r.getMessage() for r in cap.records
+                  if r.levelno == logging.DEBUG]
+
+        self.assertEqual(len(warnings), 1,
+                         [r.getMessage() for r in warnings])
+        self.assertIn("degraded state", warnings[0].getMessage())
+        self.assertIn("Valladolid", warnings[0].getMessage())
+        self.assertEqual(len(infos), 1)
+        self.assertIn("recovered after 5 failed poll(s)",
+                      infos[0].getMessage())
+        # The per-product failure detail survives, but at debug level.
+        self.assertTrue(any("product AOD fetch failed" in m for m in debugs))
+
+    def test_second_outage_warns_again(self):
+        with self.assertLogs(coordinators._LOGGER, level="DEBUG") as cap:
+            self.assertFalse(self._poll())
+            self._script(CircuitBreakerTests.OK)
+            self.assertTrue(self._poll())
+            self._script(CircuitBreakerTests.FAILING)
+            self.assertFalse(self._poll())
+        warnings = [r for r in cap.records if r.levelno == logging.WARNING]
+        self.assertEqual(len(warnings), 2)
+
+    def test_issue_is_created_once_per_outage(self):
+        from homeassistant.helpers import issue_registry as ir
+        calls = []
+        orig = ir.async_create_issue
+        ir.async_create_issue = lambda *a, **k: (
+            calls.append(a[2]), orig(*a, **k))
+        self.addCleanup(setattr, ir, "async_create_issue", orig)
+        for _ in range(self.THRESHOLD + 3):
+            self.assertFalse(self._poll())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], self.coord._issue_id)
 
 
 if __name__ == "__main__":

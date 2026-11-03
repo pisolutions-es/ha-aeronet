@@ -209,7 +209,12 @@ def install() -> None:
         upd.DataUpdateCoordinator = DataUpdateCoordinator
     if not hasattr(upd, "UpdateFailed"):
         class UpdateFailed(Exception):
-            pass
+            """Mirror of HA's UpdateFailed, including its retry_after kwarg."""
+
+            def __init__(self, *args, retry_after=None, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.retry_after = retry_after
+
         upd.UpdateFailed = UpdateFailed
     if not hasattr(upd, "CoordinatorEntity"):
         class CoordinatorEntity:
@@ -264,6 +269,16 @@ def install() -> None:
         aiohttp_mod.ClientError = Exception
         aiohttp_mod.ClientSession = object
         aiohttp_mod.ClientTimeout = lambda **kw: None
+        # v0.7.2: the client's fail-fast classification resolves these names
+        # at call time; keep the stand-in hierarchy faithful enough that
+        # ClientConnectorError / ConnectionTimeoutError are recognised.
+        setattr(aiohttp_mod, "ClientConnectorError",
+                type("ClientConnectorError", (Exception,), {}))
+        setattr(aiohttp_mod, "ServerTimeoutError",
+                type("ServerTimeoutError", (Exception,), {}))
+        setattr(aiohttp_mod, "ConnectionTimeoutError",
+                type("ConnectionTimeoutError",
+                     (aiohttp_mod.ServerTimeoutError,), {}))
 
     # HA's real SelectEntity marks options as unrecorded; mirror the base so
     # our explicit integration-side declaration can be tested against MRO.

@@ -14,9 +14,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .client import AeronetClient
 from .const import (
+    BACKOFF_MAX_INTERVAL_SECONDS,
     CONF_LEVEL,
     DATA_WINDOW_DAYS,
     DATA_WINDOW_WIDE_DAYS,
+    DEFAULT_INTERVAL_MIN,
     DEFAULT_PRODUCTS,
     DOMAIN,
     PRODUCTS_INVERSION,
@@ -84,6 +86,26 @@ def active_channels(data: AeronetData | None,
     mains = {v for k, v in data.meta.extras.items()
              if k.startswith("main_channel_")}
     return [c for c in chosen if c not in mains]
+
+
+def backoff_seconds(base_seconds: float, failures: int, *,
+                    threshold: int, cap_seconds: float) -> float | None:
+    """Effective poll delay for a failure streak, or None while below it.
+
+    v0.7.2 circuit breaker: the first ``threshold`` consecutive failures keep
+    the configured interval (a transient hiccup must not slow polling down),
+    and every failure from there on doubles the delay until ``cap_seconds``.
+
+    The exponent is clamped before the multiplication so a months-long outage
+    cannot build a gigantic integer (2**exponent is already far past the cap).
+    """
+    if failures < threshold:
+        return None
+    exponent = min(failures - threshold + 1, 32)
+    delay = min(base_seconds * (2 ** exponent), cap_seconds)
+    # The cap must never make polling *faster* than the user's own cadence:
+    # an entry configured above 6 h keeps its interval during an outage.
+    return max(delay, base_seconds)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -243,6 +265,9 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
         site: str,
         products: list[str] | None = None,
         entry_id: str = "",
+        timeout_total: float | None = None,
+        timeout_connect: float | None = None,
+        max_retries: int | None = None,
         config_entry=None,
     ) -> None:
         self._session = session
@@ -251,12 +276,19 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
         self._products = list(products) if products else list(DEFAULT_PRODUCTS)
         self._entry_id = entry_id
         self._consecutive_failures = 0
+        # v0.7.2: the configured interval is remembered apart from
+        # ``update_interval`` so a backoff/restore cycle can never lose it.
+        self._configured_interval = dt.timedelta(minutes=int(interval_min))
+        # v0.7.2: per-entry HTTP budget overrides (None = const.py default).
+        self._timeout_total = timeout_total
+        self._timeout_connect = timeout_connect
+        self._max_retries = max_retries
         self.site = site.strip()
         super().__init__(
             hass,
             _LOGGER,
             name=f"{DOMAIN}_{site}",
-            update_interval=dt.timedelta(minutes=interval_min),
+            update_interval=self._configured_interval,
             # v0.7.0 (review M3): hand the coordinator its config entry so
             # HA's own lifecycle bookkeeping (async_config_entry_first_refresh,
             # shutdown, listener cleanup) works on a coordinator it can
@@ -268,13 +300,28 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
     def _issue_id(self) -> str:
         return f"api_failing_{self._entry_id}"
 
-    def _note_failure(self, err: Exception) -> None:
-        """Raise a translated repair issue after N consecutive failures."""
-        if not hasattr(self, '_consecutive_failures'):
-            return  # coordinator was not fully initialized (test mocking)
-        self._consecutive_failures += 1
-        if self._consecutive_failures < self.FAILURE_ISSUE_THRESHOLD:
-            return
+    def _backoff_delay(self) -> float | None:
+        """Poll delay to request after the current failure streak.
+
+        ``None`` while the streak is below FAILURE_ISSUE_THRESHOLD: the
+        configured interval keeps applying, so a single transient timeout
+        costs nothing. From the threshold on the delay doubles per extra
+        failure, capped at BACKOFF_MAX_INTERVAL_SECONDS (6 h).
+        """
+        base = getattr(self, "_configured_interval", None)
+        if base is None:  # coordinator built without __init__ (test doubles)
+            base = getattr(self, "update_interval", None)
+        if base is None:
+            base = dt.timedelta(minutes=DEFAULT_INTERVAL_MIN)
+        return backoff_seconds(
+            base.total_seconds(),
+            self._consecutive_failures,
+            threshold=self.FAILURE_ISSUE_THRESHOLD,
+            cap_seconds=BACKOFF_MAX_INTERVAL_SECONDS,
+        )
+
+    def _create_issue(self, err: Exception) -> None:
+        """Raise the translated repair issue for a sustained outage."""
         try:
             ir.async_create_issue(
                 self.hass,
@@ -293,10 +340,49 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
             _LOGGER.warning("AERONET repair issue could not be created",
                             exc_info=True)
 
+    def _note_failure(self, err: Exception) -> float | None:
+        """Record one failed poll and return the backoff delay to request.
+
+        v0.7.2: one log line per degraded state instead of one per poll. The
+        first failure of a streak logs at WARNING (that is the state change),
+        every later failed poll logs at DEBUG, and the repair issue is raised
+        once, when the streak reaches FAILURE_ISSUE_THRESHOLD.
+        """
+        if not hasattr(self, '_consecutive_failures'):
+            return None  # coordinator was not fully initialized (test mocking)
+        self._consecutive_failures += 1
+        failures = self._consecutive_failures
+        if failures == 1:
+            _LOGGER.warning(
+                "AERONET update for '%s' failed; entering degraded state "
+                "(entities stay unavailable until NASA answers again): %s",
+                self.site, err,
+            )
+        else:
+            _LOGGER.debug(
+                "AERONET update for '%s' still failing (%d consecutive): %s",
+                self.site, failures, err,
+            )
+        if failures == self.FAILURE_ISSUE_THRESHOLD:
+            self._create_issue(err)
+        return self._backoff_delay()
+
     def _note_success(self) -> None:
         if not hasattr(self, '_consecutive_failures') or not self._consecutive_failures:
             return
+        failures = self._consecutive_failures
         self._consecutive_failures = 0
+        configured = getattr(self, "_configured_interval", None)
+        if configured is not None:
+            # v0.7.2: the backoff was requested per failure through
+            # UpdateFailed(retry_after=...), so HA never had to change
+            # ``update_interval``. Re-asserting it here keeps the configured
+            # cadence even if a caller mutated the attribute meanwhile.
+            self.update_interval = configured
+        _LOGGER.info(
+            "AERONET update for '%s' recovered after %d failed poll(s); "
+            "resuming the configured poll interval", self.site, failures,
+        )
         try:
             ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
         except Exception:  # pragma: no cover - defensive
@@ -309,16 +395,26 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
 
     def configure(self, *, email: str | None = None, level: str | None = None,
                   interval_min: int | None = None,
-                  products: list[str] | None = None) -> None:
+                  products: list[str] | None = None,
+                  timeout_total: float | None = None,
+                  timeout_connect: float | None = None,
+                  max_retries: int | None = None) -> None:
         """Apply options-flow changes without re-creating the coordinator."""
         if email is not None:
             self._email = email
         if level is not None:
             self._level = level
         if interval_min is not None:
-            self.update_interval = dt.timedelta(minutes=int(interval_min))
+            self._configured_interval = dt.timedelta(minutes=int(interval_min))
+            self.update_interval = self._configured_interval
         if products is not None:
             self._products = list(products)
+        if timeout_total is not None:
+            self._timeout_total = timeout_total
+        if timeout_connect is not None:
+            self._timeout_connect = timeout_connect
+        if max_retries is not None:
+            self._max_retries = max_retries
 
     async def _fetch_all(self, client: AeronetClient, site: str,
                         now: dt.datetime, days: int,
@@ -340,7 +436,11 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
                 return await coro
             except AeronetError as err:
                 errors.append(f"{label}: {err}")
-                _LOGGER.warning("AERONET product %s fetch failed: %s", label, err)
+                # v0.7.2: demoted from warning. The coordinator logs the
+                # degraded state once, and HA logs the transition itself;
+                # a per-product warning on every poll is what turned a NASA
+                # outage into 88 lines in system_log.
+                _LOGGER.debug("AERONET product %s fetch failed: %s", label, err)
                 return None
 
         products = self._products or DEFAULT_PRODUCTS
@@ -374,7 +474,13 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         now = dt.datetime.now(dt.timezone.utc)
         client = AeronetClient(
-            self._session, email=self._email, level=self._level
+            self._session,
+            email=self._email,
+            level=self._level,
+            # v0.7.2: per-entry HTTP budget (None keeps the const.py default).
+            timeout_total=getattr(self, "_timeout_total", None),
+            timeout_connect=getattr(self, "_timeout_connect", None),
+            max_retries=getattr(self, "_max_retries", None),
         )
         site = self.site
         products = self._products or DEFAULT_PRODUCTS
@@ -417,7 +523,9 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
                                                         days=days_used)
                     except AeronetError as err:
                         errors.append(f"AOD daily: {err}")
-                        _LOGGER.warning("AERONET AOD daily fetch failed: %s", err)
+                        # v0.7.2: same as the product fetches — debug, the
+                        # state transition is logged once by _note_failure.
+                        _LOGGER.debug("AERONET AOD daily fetch failed: %s", err)
                         return None
                 daily = await _try_daily()
                 if daily is not None:
@@ -455,11 +563,21 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
             return base
         
         except UpdateFailed as err:
-            self._note_failure(err)
+            retry_after = self._note_failure(err)
+            if retry_after is not None:
+                # v0.7.2 circuit breaker: HA schedules the next poll
+                # `retry_after` seconds out instead of the configured
+                # interval, so an outage backs off (x2 per failure, 6 h cap)
+                # without ever mutating the user's configured cadence.
+                raise UpdateFailed(str(err), retry_after=retry_after) from err
             raise
         except Exception as err:
-            self._note_failure(err)
-            raise UpdateFailed(f"Unexpected error: {err}") from err
+            retry_after = self._note_failure(err)
+            failed = UpdateFailed(f"Unexpected error: {err}")
+            if retry_after is not None:
+                raise UpdateFailed(f"Unexpected error: {err}",
+                                   retry_after=retry_after) from err
+            raise failed from err
 
     async def set_site(self, site: str) -> None:
         site = (site or "").strip()

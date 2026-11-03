@@ -174,12 +174,16 @@ class FakeDataCoordinator:
     instances = []
 
     def __init__(self, hass, session, *, email="", level="", interval_min=60,
-                 site="", products=None, entry_id="", config_entry=None):
+                 site="", products=None, entry_id="", timeout_total=None,
+                 timeout_connect=None, max_retries=None, config_entry=None):
         self.hass = hass
         self.site = site
         self.entry_id = entry_id
         self.products = products or []
         self.config_entry = config_entry
+        self.timeout_total = timeout_total
+        self.timeout_connect = timeout_connect
+        self.max_retries = max_retries
         self.data = None
         self.first_refresh_calls = 0
         self.shutdown_calls = 0
