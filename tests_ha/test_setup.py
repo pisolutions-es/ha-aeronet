@@ -59,9 +59,13 @@ def _shift(data: parsers.AeronetData, now: dt.datetime) -> parsers.AeronetData:
 class FakeClient:
     """Offline stand-in for AeronetClient returning parsed fixtures."""
 
-    def __init__(self, session=None, *, email="", level=""):
+    def __init__(self, session=None, *, email="", level="",
+                 timeout_total=None, timeout_connect=None, max_retries=None):
         self.email = email
         self.level = level
+        self.timeout_total = timeout_total
+        self.timeout_connect = timeout_connect
+        self.max_retries = max_retries
 
     async def fetch_site_list(self, url: str = SITE_LIST_URL):
         return parsers.parse_site_list(_fixture("site_list.txt"))
