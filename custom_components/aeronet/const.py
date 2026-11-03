@@ -104,6 +104,19 @@ REQUEST_TIMEOUT_TOTAL = 60
 REQUEST_TIMEOUT_CONNECT = 15
 MAX_RETRIES = 2
 RETRY_BACKOFF = 5
+
+# v0.7.2: the HTTP budget is overridable per config entry through the options
+# flow. Absent options fall back to the constants above, so existing entries
+# need no migration.
+CONF_REQUEST_TIMEOUT_TOTAL = "request_timeout_total"
+CONF_REQUEST_TIMEOUT_CONNECT = "request_timeout_connect"
+CONF_MAX_RETRIES = "max_retries"
+
+# v0.7.2 circuit breaker: after FAILURE_ISSUE_THRESHOLD consecutive failed
+# polls the effective poll interval doubles per failure, capped here so a
+# long NASA outage settles into four cheap polls a day instead of hammering
+# an unreachable host every configured minute.
+BACKOFF_MAX_INTERVAL_SECONDS = 6 * 60 * 60
 # v0.7.0 (review M1): hard cap on a response body. A malformed request can
 # make the web service answer with every station's rows; the parser rejects
 # it, but only after the whole body was already read into memory.

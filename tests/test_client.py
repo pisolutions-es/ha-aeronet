@@ -31,6 +31,22 @@ class _StubPayloadError(_StubClientError):
     """aiohttp.ClientPayloadError stand-in (it subclasses ClientError)."""
 
 
+class _StubConnectorError(_StubClientError):
+    """aiohttp.ClientConnectorError stand-in (host refused / unreachable)."""
+
+
+class _StubServerTimeout(_StubClientError):
+    """aiohttp.ServerTimeoutError stand-in (read/total timeout)."""
+
+
+class _StubConnectionTimeout(_StubServerTimeout):
+    """aiohttp.ConnectionTimeoutError stand-in (connect phase expired).
+
+    Real hierarchy: ConnectionTimeoutError -> ServerTimeoutError ->
+    ClientError + asyncio.TimeoutError.
+    """
+
+
 class _StubResp:
     def __init__(self, status=200, body="", headers=None):
         self.status = status
@@ -69,21 +85,33 @@ class _StubSession:
     def __init__(self, script):
         self.script = list(script)
         self.requests = []
+        self.timeouts = []
 
     def get(self, url, timeout=None, headers=None):
         self.requests.append(url)
+        self.timeouts.append(timeout)
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item
         return item
 
 
+class _TimeoutSpy:
+    """aiohttp.ClientTimeout stand-in recording the requested budget."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+
 def _install_stub():
     mod = types.ModuleType("aiohttp")
     mod.ClientError = _StubClientError
     mod.ClientPayloadError = _StubPayloadError
+    setattr(mod, "ClientConnectorError", _StubConnectorError)
+    setattr(mod, "ServerTimeoutError", _StubServerTimeout)
+    setattr(mod, "ConnectionTimeoutError", _StubConnectionTimeout)
     mod.ClientSession = _StubSession
-    mod.ClientTimeout = lambda **kw: None
+    setattr(mod, "ClientTimeout", _TimeoutSpy)
     sys.modules["aiohttp"] = mod
 
 
@@ -425,6 +453,133 @@ class RetryAfterEdgeCaseTests(unittest.TestCase):
     def test_floating_point_numeric_accepted(self):
         # float("3.5") parses fine; it is clamped like any numeric value.
         self.assertEqual(_retry_after_seconds("3.5"), 3.5)
+
+
+class FailFastOnUnreachableHostTests(unittest.TestCase):
+    """v0.7.2: an unreachable host must not burn the retry budget.
+
+    During the NASA outage of 2026-11-03 the CGI answered no TCP connection
+    at all, yet the client spent MAX_RETRIES extra attempts (and the connect
+    timeout) on every poll. A refused connection or an expired connect phase
+    cannot be fixed by a retry seconds later, so those fail immediately;
+    read/body errors and 429/5xx answers keep the retry path.
+    """
+
+    def setUp(self):
+        self._real_sleep = asyncio.sleep
+        self.spy = RetrySpy()
+        asyncio.sleep = self.spy
+        client_mod.random.random = lambda: 0.5
+
+    def tearDown(self):
+        asyncio.sleep = self._real_sleep
+
+    def _client(self, script, **kwargs):
+        return AeronetClient(_StubSession(script), **kwargs)
+
+    def test_connector_error_is_not_retried(self):
+        c = self._client([_StubConnectorError(
+            "Cannot connect to host aeronet.gsfc.nasa.gov:443 ssl:default "
+            "[Connect call failed]")])
+        with self.assertRaises(AeronetError) as ctx:
+            _run(c._get_text("http://x"))
+        self.assertIn("not retried", str(ctx.exception))
+        self.assertEqual(len(c._session.requests), 1)
+        self.assertEqual(self.spy.delays, [])
+
+    def test_connect_timeout_is_not_retried(self):
+        c = self._client([_StubConnectionTimeout(
+            "Connection timeout to host https://aeronet.gsfc.nasa.gov/")])
+        with self.assertRaises(AeronetError) as ctx:
+            _run(c._get_text("http://x"))
+        self.assertIn("not retried", str(ctx.exception))
+        self.assertIn("Connection timeout", str(ctx.exception))
+        self.assertEqual(len(c._session.requests), 1)
+        self.assertEqual(self.spy.delays, [])
+
+    def test_read_timeout_still_retries(self):
+        """A slow-but-reachable host may well answer on the second attempt."""
+        c = self._client([
+            _StubServerTimeout("Timeout on reading data from socket"),
+            _StubResp(body="ok"),
+        ])
+        self.assertEqual(_run(c._get_text("http://x")), "ok")
+        self.assertEqual(len(c._session.requests), 2)
+        self.assertEqual(self.spy.delays, [5.5])
+
+    def test_truncated_body_still_retries(self):
+        """ClientPayloadError is a read error, not an unreachable host."""
+        partial = _TruncatedResp(body="partial")
+        c = self._client([partial, _StubResp(body="full")])
+        self.assertEqual(_run(c._get_text("http://x")), "full")
+        self.assertEqual(len(c._session.requests), 2)
+
+
+class ConfigurableHttpBudgetTests(unittest.TestCase):
+    """v0.7.2: timeouts/retries are per-instance, defaults unchanged."""
+
+    def setUp(self):
+        self._real_sleep = asyncio.sleep
+        self.spy = RetrySpy()
+        asyncio.sleep = self.spy
+        client_mod.random.random = lambda: 0.5
+
+    def tearDown(self):
+        asyncio.sleep = self._real_sleep
+
+    def test_defaults_match_const(self):
+        from custom_components.aeronet import const
+        c = AeronetClient(_StubSession([]))
+        self.assertEqual(c._timeout_total, float(const.REQUEST_TIMEOUT_TOTAL))
+        self.assertEqual(c._timeout_connect,
+                         float(const.REQUEST_TIMEOUT_CONNECT))
+        self.assertEqual(c._max_retries, const.MAX_RETRIES)
+
+    def test_overrides_reach_the_timeout_object(self):
+        session = _StubSession([_StubResp(body="ok")])
+        c = AeronetClient(session, timeout_total=42, timeout_connect=7)
+        _run(c._get_text("http://x"))
+        self.assertEqual(session.timeouts[0].kwargs,
+                         {"total": 42.0, "connect": 7.0})
+
+    def test_connect_timeout_is_clamped_to_total(self):
+        """aiohttp rejects connect > total; clamp instead of crashing setup."""
+        c = AeronetClient(_StubSession([]), timeout_total=10,
+                          timeout_connect=99)
+        self.assertEqual(c._timeout_connect, 10.0)
+
+    def test_invalid_overrides_fall_back_to_defaults(self):
+        from custom_components.aeronet import const
+        c = AeronetClient(_StubSession([]), timeout_total=0,
+                          timeout_connect="nope", max_retries="x")
+        self.assertEqual(c._timeout_total, float(const.REQUEST_TIMEOUT_TOTAL))
+        self.assertEqual(c._timeout_connect,
+                         float(const.REQUEST_TIMEOUT_CONNECT))
+        self.assertEqual(c._max_retries, const.MAX_RETRIES)
+
+    def test_zero_retries_means_one_attempt(self):
+        c = AeronetClient(_StubSession([_StubClientError("boom")]),
+                          max_retries=0)
+        with self.assertRaises(AeronetError):
+            _run(c._get_text("http://x"))
+        self.assertEqual(len(c._session.requests), 1)
+        self.assertEqual(self.spy.delays, [])
+
+    def test_negative_retries_are_clamped_to_zero(self):
+        c = AeronetClient(_StubSession([_StubClientError("boom")]),
+                          max_retries=-3)
+        with self.assertRaises(AeronetError):
+            _run(c._get_text("http://x"))
+        self.assertEqual(len(c._session.requests), 1)
+
+    def test_retry_schedule_follows_configured_budget(self):
+        c = AeronetClient(_StubSession([
+            _StubClientError("boom"), _StubClientError("boom"),
+            _StubClientError("boom"), _StubResp(body="ok"),
+        ]), max_retries=3)
+        self.assertEqual(_run(c._get_text("http://x")), "ok")
+        self.assertEqual(len(c._session.requests), 4)
+        self.assertEqual(self.spy.delays, [5.5, 10.5, 20.5])
 
 
 if __name__ == "__main__":

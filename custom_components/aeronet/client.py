@@ -71,6 +71,40 @@ def _retry_after_seconds(value: str | None) -> float:
     return max(1.0, min(seconds, RETRY_AFTER_MAX))
 
 
+def _positive_seconds(value, default: float) -> float:
+    """Coerce a user-supplied timeout to a positive float, else the default."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return seconds if seconds > 0 else float(default)
+
+
+def _is_unreachable(err: BaseException) -> bool:
+    """True when the host itself could not be reached.
+
+    v0.7.2: retrying cannot help here. A refused/reset connection
+    (`ClientConnectorError`) or an expired connect phase
+    (`ConnectionTimeoutError` -> `ServerTimeoutError` "Connection timeout to
+    host ...") fails identically on the next attempt, so the retry budget only
+    multiplies the time HA spends waiting and the noise it logs during a NASA
+    outage. Read/body failures (`ClientPayloadError`) and 429/5xx answers stay
+    on the retry path, where a second attempt can genuinely succeed.
+
+    The exception classes are resolved through the module at call time so a
+    stub/alternate aiohttp build without them degrades to "retry" instead of
+    raising AttributeError.
+    """
+    for name in ("ClientConnectorError", "ConnectionTimeoutError"):
+        cls = getattr(aiohttp, name, None)
+        if cls is not None and isinstance(err, cls):
+            return True
+    cls = getattr(aiohttp, "ServerTimeoutError", None)
+    if cls is not None and isinstance(err, cls):
+        return "connection timeout" in str(err).lower()
+    return False
+
+
 class AeronetClient:
     def __init__(
         self,
@@ -78,10 +112,26 @@ class AeronetClient:
         *,
         email: str = "",
         level: str = "1.5",
+        timeout_total: float | None = None,
+        timeout_connect: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
         self._session = session
         self._email = email.strip()
         self._level = level
+        # v0.7.2: per-entry overrides. Defaults are the const.py values, so an
+        # entry that never touches the options behaves exactly as before.
+        self._timeout_total = _positive_seconds(timeout_total,
+                                                REQUEST_TIMEOUT_TOTAL)
+        self._timeout_connect = min(
+            _positive_seconds(timeout_connect, REQUEST_TIMEOUT_CONNECT),
+            self._timeout_total,  # aiohttp rejects connect > total
+        )
+        try:
+            retries = int(MAX_RETRIES if max_retries is None else max_retries)
+        except (TypeError, ValueError):
+            retries = MAX_RETRIES
+        self._max_retries = max(0, retries)
         self._user_agent = USER_AGENT
         if self._email:
             # Contact info belongs in the User-Agent: the web service
@@ -97,10 +147,11 @@ class AeronetClient:
 
     async def _get_text(self, url: str) -> str:
         timeout = aiohttp.ClientTimeout(
-            total=REQUEST_TIMEOUT_TOTAL, connect=REQUEST_TIMEOUT_CONNECT
+            total=self._timeout_total, connect=self._timeout_connect
         )
+        max_retries = self._max_retries
         last_err: Exception | None = None
-        for attempt in range(MAX_RETRIES + 1):
+        for attempt in range(max_retries + 1):
             # v0.7.0 (review M1): the wait for a 429 (or for a backoff) is
             # scheduled *outside* the response context, so the aiohttp
             # connection is released before sleeping — holding it open for
@@ -116,7 +167,7 @@ class AeronetClient:
                     if resp.status == 429:
                         # AERONET rate limit: honor Retry-After (bounded) so
                         # the retry actually helps instead of hammering.
-                        if attempt < MAX_RETRIES:
+                        if attempt < max_retries:
                             retry_delay = _retry_after_seconds(
                                 resp.headers.get("Retry-After")
                             )
@@ -157,7 +208,17 @@ class AeronetClient:
                         return text
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 last_err = err
-                if attempt < MAX_RETRIES:
+                if _is_unreachable(err):
+                    # v0.7.2: the host is not answering at all (refused
+                    # connection or expired connect phase). A retry would
+                    # spend another full connect timeout to learn the same
+                    # thing, so fail immediately — the coordinator's circuit
+                    # breaker is what paces the next attempt.
+                    raise AeronetError(
+                        "request failed (host unreachable, not retried): "
+                        f"{_redacted(str(err))}"
+                    ) from err
+                if attempt < max_retries:
                     # Exponential backoff + jitter: RETRY_BACKOFF * 2^attempt
                     # plus 0..1s of uniform jitter so concurrent entries
                     # (site list + several data coordinators) do not retry in
