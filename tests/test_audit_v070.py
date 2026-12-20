@@ -336,6 +336,37 @@ class SpectrumTests(unittest.TestCase):
         # The ssa family is separate.
         self.assertEqual(parsers.channel_spectrum(data, "ssa"), [])
 
+    def test_spectrum_has_no_duplicate_wavelengths(self):
+        # v0.7.3 (review F1): the main `aod` slot and its `aod_500nm` channel
+        # slot both carry the main wavelength. A real payload therefore
+        # listed 500 nm twice; each wavelength must appear exactly once.
+        import tests.test_channels as tc
+        body = tc.fixture("valladolid_aod_all.csv")
+        data = parsers.parse_data_csv(
+            body, expected_site="Valladolid",
+            column_sets={"aod": parsers.AOD_COLUMNS},
+            channel_families=("aod",),
+        )
+        spec = parsers.channel_spectrum(data, "aod")
+        nms = [nm for nm, _ in spec]
+        self.assertEqual(len(nms), len(set(nms)),
+                         f"duplicate wavelengths in spectrum: {nms}")
+        self.assertEqual(nms, sorted(nms))
+        self.assertEqual(nms.count(500), 1)
+        self.assertIn(340, nms)
+        self.assertIn(1020, nms)
+
+    def test_spectrum_dedupes_main_and_channel_slot(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        data = _data(with_points=False)
+        data.values = {
+            "aod": [parsers.AodPoint(time=now, aod=0.2, wavelength="AOD_500nm")],
+            "aod_500nm": [parsers.AodPoint(time=now, aod=0.2,
+                                           wavelength="AOD_500nm")],
+        }
+        self.assertEqual(parsers.channel_spectrum(data, "aod"),
+                         [[500, 0.2]])
+
     def test_angstrom_exponent(self):
         now = dt.datetime.now(dt.timezone.utc)
         data = _data(with_points=False)

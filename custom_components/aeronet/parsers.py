@@ -177,7 +177,10 @@ def channel_spectrum(data: "AeronetData", family: str) -> list[list[int | float]
     wavelength and carries the numeric wavelength, so a chart does not have
     to parse labels. The main-sensor wavelength is included.
     """
-    out: list[tuple[int, float]] = []
+    # v0.7.3 (review F1): the main slot and its channel slot (e.g. "aod" and
+    # "aod_500nm") carry the same wavelength, so keying by nm keeps each
+    # wavelength exactly once in the spectrum.
+    by_nm: dict[int, float] = {}
     for slot, series in data.values.items():
         if not series:
             continue
@@ -196,8 +199,8 @@ def channel_spectrum(data: "AeronetData", family: str) -> list[list[int | float]
                 continue
         else:
             continue
-        out.append((nm, round(series[-1].aod, 4)))
-    return [[nm, val] for nm, val in sorted(out)]
+        by_nm[nm] = round(series[-1].aod, 4)
+    return [[nm, by_nm[nm]] for nm in sorted(by_nm)]
 
 
 def angstrom_440_870(data: "AeronetData") -> float | None:
