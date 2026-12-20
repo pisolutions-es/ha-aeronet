@@ -100,3 +100,27 @@ async def test_options_flow_updates_the_entry(hass, fake_client):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_LEVEL] == "2.0"
     assert entry.options[CONF_INTERVAL_MIN] == 120
+
+
+async def test_options_flow_accepts_a_stored_channel_not_detected(
+    hass, fake_client
+):
+    """v0.7.3 (review F6): a stored explicit channel the current station no
+    longer reports must stay a valid selector option, so saving works."""
+    from custom_components.aeronet.const import CONF_CHANNELS
+    from .test_setup import _entry
+
+    entry = _entry(options={CONF_CHANNELS: ["aod_999nm"]})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_LEVEL: "1.5", CONF_INTERVAL_MIN: 60,
+         CONF_CHANNELS: ["aod_999nm"]},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    assert entry.options[CONF_CHANNELS] == ["aod_999nm"]

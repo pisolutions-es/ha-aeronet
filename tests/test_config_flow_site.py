@@ -114,6 +114,36 @@ class OptionsFlowEntryBindingTests(unittest.TestCase):
         self.assertEqual(result["type"], "create_entry")
         self.assertNotIn("channels", result["data"])
 
+    def test_channels_options_include_stored_explicit_channels(self):
+        # v0.7.3 (review F6): an entry whose stored channel selection refers
+        # to a channel the current station does not report must still render
+        # valid selector options (otherwise the dialog cannot be saved).
+        import datetime as dt
+        from custom_components.aeronet import parsers
+
+        now = dt.datetime.now(dt.timezone.utc)
+        data = parsers.AeronetData(
+            meta=parsers.SiteMeta(name="X", latitude=1, longitude=2,
+                                  elevation=3))
+        data.values = {"aod_340nm": [
+            parsers.AodPoint(time=now, aod=0.1, wavelength="AOD_340nm")]}
+        coord = types.SimpleNamespace(data=data)
+        hass = types.SimpleNamespace(
+            data={"aeronet": {"E1": {"data": coord}}})
+        entry = types.SimpleNamespace(
+            entry_id="E1", data={"site": "X"},
+            options={"channels": ["aod_999nm"]})
+        options = config_flow._channels_options(hass, entry)
+        values = [o["value"] for o in options]
+        self.assertEqual(values[0], config_flow.ALL_CHANNELS)
+        self.assertIn("aod_340nm", values)
+        self.assertIn("aod_999nm", values)
+        # No duplicates when the stored channel is also detected.
+        entry.options = {"channels": ["aod_340nm"]}
+        values = [o["value"] for o in
+                  config_flow._channels_options(hass, entry)]
+        self.assertEqual(values.count("aod_340nm"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

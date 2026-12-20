@@ -67,9 +67,29 @@ def _channels_default(cur: dict) -> list[str]:
 
 
 def _channels_options(hass, entry) -> list[dict]:
-    """Sentinel + channel ids currently fetched for this station."""
+    """Sentinel + detected channels + stored explicit selection.
+
+    v0.7.3 (review F6): an entry can keep an explicit CONF_CHANNELS set from
+    a previous station. HA's SelectSelector rejects any submitted value that
+    is not in its options list, so a stored channel the current payload no
+    longer detects must stay selectable — otherwise the options dialog
+    cannot be saved.
+    """
+    detected = _channel_options(hass, entry)
+    known = {opt["value"] for opt in detected}
+    cur = {**entry.data, **(getattr(entry, "options", None) or {})}
+    stored: list[dict] = []
+    for channel in cur.get(CONF_CHANNELS) or []:
+        if not channel or channel == ALL_CHANNELS or channel in known:
+            continue
+        known.add(channel)
+        try:
+            label = channel_label(channel)
+        except ValueError:
+            label = channel
+        stored.append({"value": channel, "label": label})
     return [{"value": ALL_CHANNELS, "label": ALL_CHANNELS_LABEL}] + \
-        _channel_options(hass, entry)
+        detected + stored
 
 
 def _normalize_saved(user_input: dict) -> dict:

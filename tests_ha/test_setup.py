@@ -99,7 +99,7 @@ def fake_client(monkeypatch):
     return FakeClient
 
 
-def _entry() -> MockConfigEntry:
+def _entry(*, options: dict | None = None) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         version=ENTRY_VERSION,
@@ -111,6 +111,7 @@ def _entry() -> MockConfigEntry:
             CONF_INTERVAL_MIN: 60,
             CONF_PRODUCTS: [PRODUCT_AOD],
         },
+        options=options,
         entry_id="aeronet_test",
     )
 
