@@ -87,6 +87,8 @@ def build_sda_url(
     Direct-sun data types cannot be combined in a single request (verified:
     ``AOD15=1&SDA15=1`` returns only AOD columns), so SDA is its own GET.
     """
+    if level not in LEVELS:
+        raise ValueError(f"unknown AERONET level: {level}")
     sda_type = {"1.0": "SDA10", "1.5": "SDA15", "2.0": "SDA20"}[level]
     params = _params(site, now, sda_type, 10, email, days)
     return f"{WEB_SERVICE_URL}?{urlencode(params)}"
@@ -110,6 +112,8 @@ def build_inversion_url(
     """
     if product not in ("SSA", "VOL"):
         raise ValueError(f"unsupported inversion product: {product}")
+    if level not in INVERSION_LEVELS:
+        raise ValueError(f"unknown AERONET level: {level}")
     params = _params(
         site, now, INVERSION_LEVELS[level], avg, email, days)
     params["product"] = product
