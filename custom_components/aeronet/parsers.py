@@ -675,10 +675,26 @@ def latest_value(
 
 
 def value_series(
-    data: AeronetData, slot: str, points: list[AodPoint] | None = None
+    data: AeronetData,
+    slot: str,
+    points: list[AodPoint] | None = None,
+    *,
+    hours: int | None = None,
+    now: dt.datetime | None = None,
 ) -> list[list[str | float]]:
-    """[iso_time, value] pairs of a product series for graphing attributes."""
+    """[iso_time, value] pairs of a product series for graphing attributes.
+
+    v0.7.3 (review F2): with ``hours`` the series is anchored on *now* (the
+    same rule as ``latest_value``), so an attribute named ``*_series_24h``
+    only carries the last 24 h instead of the whole 7/30-day payload.
+    """
     pts = points if points is not None else (data.values.get(slot) or [])
+    if hours is not None:
+        ref = (now or dt.datetime.now(dt.timezone.utc)).astimezone(
+            dt.timezone.utc
+        )
+        cutoff = ref - dt.timedelta(hours=hours)
+        pts = [p for p in pts if p.time >= cutoff]
     return [[p.time.isoformat(), p.aod] for p in pts]
 
 

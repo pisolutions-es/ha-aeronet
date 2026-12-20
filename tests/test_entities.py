@@ -142,6 +142,68 @@ class SensorStateTests(unittest.TestCase):
         self.assertEqual(ent.native_value, _point(30).time)
 
 
+class SdaSeriesAttributeTests(unittest.TestCase):
+    """v0.7.3 (review F2): the SDA *_series_24h attributes must hold the
+    last 24 h, not the whole 7/30-day payload, and the coarse sensor must
+    read its fine_mode_fraction at its own latest point time."""
+
+    def _sensor(self, key, values, extras=None):
+        data = parsers.AeronetData(
+            meta=parsers.SiteMeta(name="X", latitude=1, longitude=2,
+                                  elevation=3, extras=extras or {}))
+        data.values = values
+        data.points = values.get("aod", [])
+        coord = types.SimpleNamespace(
+            data=data, last_update_success=True, site="X")
+        desc = next(d for descs in sensor_mod.PRODUCT_SENSORS.values()
+                    for d in descs if d.key == key)
+        return sensor_mod.AeronetSensor(coord, FakeEntry(data={"site": "X"}),
+                                        desc)
+
+    def test_sda_series_attribute_is_windowed_to_24h(self):
+        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        old = now - dt.timedelta(hours=48)
+        fresh = now - dt.timedelta(hours=2)
+        values = {"sda_fine": [
+            parsers.AodPoint(time=old, aod=0.05, wavelength="Fine"),
+            parsers.AodPoint(time=fresh, aod=0.08, wavelength="Fine"),
+        ]}
+        ent = self._sensor("sda_fine", values)
+        series = ent.extra_state_attributes["sda_fine_series_24h"]
+        self.assertEqual([iso for iso, _ in series],
+                         [fresh.isoformat()])
+        self.assertEqual(ent.native_value, 0.08)
+
+    def test_stale_sda_series_attribute_is_empty(self):
+        old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=48)
+        values = {"sda_fine": [
+            parsers.AodPoint(time=old, aod=0.05, wavelength="Fine"),
+        ]}
+        ent = self._sensor("sda_fine", values)
+        self.assertEqual(ent.extra_state_attributes["sda_fine_series_24h"],
+                         [])
+        self.assertIsNone(ent.native_value)
+
+    def test_coarse_sensor_reads_fraction_at_its_own_point(self):
+        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        t_fine = now - dt.timedelta(hours=3)
+        t_coarse = now - dt.timedelta(hours=1)
+        values = {
+            "sda_fine": [parsers.AodPoint(time=t_fine, aod=0.08,
+                                          wavelength="Fine")],
+            "sda_coarse": [parsers.AodPoint(time=t_coarse, aod=0.12,
+                                            wavelength="Coarse")],
+        }
+        extras = {"fine_mode_fraction": {
+            t_fine.isoformat(): 0.5,
+            t_coarse.isoformat(): 0.9,
+        }}
+        ent = self._sensor("sda_coarse", values, extras=extras)
+        self.assertEqual(ent.extra_state_attributes["fine_mode_fraction"],
+                         0.9)
+        self.assertEqual(ent.native_value, 0.12)
+
+
 class Aod24hWindowAttributeTests(unittest.TestCase):
     """M4: the aod_24h sensor's attributes expose the window the mean
     was computed from (fresh vs last_day_with_data)."""

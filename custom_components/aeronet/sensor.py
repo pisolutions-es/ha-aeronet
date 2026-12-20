@@ -427,10 +427,12 @@ class AeronetSensor(CoordinatorEntity, SensorEntity):
         if key in ("sda_fine", "sda_coarse"):
             slot = SDA_FINE_SLOT if key == "sda_fine" else SDA_COARSE_SLOT
             attrs = apply_series_budget({
-                f"{key}_series_24h": value_series(data, slot),
+                f"{key}_series_24h": value_series(data, slot, hours=24),
             })
             fractions = data.meta.extras.get("fine_mode_fraction")
-            p = latest_value(data, SDA_FINE_SLOT, hours=24)
+            # v0.7.3 (review F2): the coarse sensor looks the fraction up at
+            # its own latest point time, not at the fine slot's point.
+            p = latest_value(data, slot, hours=24)
             if fractions and p is not None:
                 attrs["fine_mode_fraction"] = fractions.get(p.time.isoformat())
             return attrs
