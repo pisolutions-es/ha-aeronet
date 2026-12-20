@@ -17,8 +17,8 @@ Adding the integration creates an "AERONET · <station>" device with:
 | `sensor.aeronet_<station>_ssa_<nm>nm` | One sensor per SSA wavelength channel (typically 440/675/870/1020 nm) when the SSA product is enabled; the preferred channel stays in `sensor.aeronet_<station>_ssa`. |
 | `sensor.aeronet_<station>_aod_24h_mean` | Mean AOD from the last 24 hours. Attributes always include `window`: `last_24h` when the mean is computed from points inside the last 24 h, `last_day_with_data` (+ `window_date`) when the station has not reported within 24 h — the value then covers that older day — or `no_data`. Automations that assume recency should check `window`. |
 | `sensor.aeronet_<station>_aod_daily` | Today's partial daily average (AERONET AVG=20). Includes `daily_series_7d` attribute with the last 7 daily averages. |
-| `sensor.aeronet_<station>_sda_fine` | SDA Fine Mode AOD at 500nm (Fine_Mode_AOD_500nm). Only present if SDA product is enabled. |
-| `sensor.aeronet_<station>_sda_coarse` | SDA Coarse Mode AOD at 500nm (Coarse_Mode_AOD_500nm). Includes `fine_mode_fraction` attribute. Only present if SDA product is enabled. |
+| `sensor.aeronet_<station>_sda_fine` | SDA Fine Mode AOD at 500nm (Fine_Mode_AOD_500nm). Includes a `sda_fine_series_24h` attribute with the last 24 h. Only present if SDA product is enabled. |
+| `sensor.aeronet_<station>_sda_coarse` | SDA Coarse Mode AOD at 500nm (Coarse_Mode_AOD_500nm). Includes `fine_mode_fraction` and `sda_coarse_series_24h` (last 24 h) attributes. Only present if SDA product is enabled. |
 | `sensor.aeronet_<station>_ssa` | Single Scattering Albedo, preferred wavelength 440nm. Includes `wavelength` attribute. Only present if SSA product is enabled. |
 | `sensor.aeronet_<station>_vol` | Volume concentration VolC-T in µm³/cm³. Includes `column` (source CSV column) and `daily_mean` (same-day average) attributes. Only present if VOL product is enabled. |
 | `sensor.aeronet_<station>_last_data` | Timestamp of the latest data point (UTC internally; shown in your local time via the `timestamp` device class) |
@@ -226,13 +226,13 @@ Two suites, deliberately separated:
 
 ```
 # 1. Fast, stdlib-only suite against a hand-written HA stub
-python3 -m unittest discover -s tests        # 204 tests
+python3 -m unittest discover -s tests        # 257 tests
 
 # 2. Real Home Assistant 2026.10.4 (Python 3.14 venv, uv)
-.venv-ha/bin/python -m pytest tests_ha       # 17 tests
+.venv-ha/bin/python -m pytest tests_ha       # 22 tests
 ```
 
-`tests/` (204 tests) covers real fixtures (active v3921 station list,
+`tests/` (257 tests) covers real fixtures (active v3921 station list,
 Valladolid data across all products and all wavelength channels
 340–1640 nm, CSV parsing, URL generation incl. the widened 30-day window,
 HTTP retry/`Retry-After` behaviour and the permanent-4xx fast path,
@@ -243,7 +243,7 @@ retention, translation parity and the Ångström/spectrum helpers). Real
 behaviour tests cover the setup/unload lifecycle, the update listener, the
 station select, both config flows and the repair-issue registry.
 
-`tests_ha/` (17 tests) runs the integration inside a real Home Assistant:
+`tests_ha/` (22 tests) runs the integration inside a real Home Assistant:
 setup creates the sensors with values, every measurement sensor is
 statistics-eligible under HA's own rule, channel entities appear, unload
 stops the coordinator, the published entity_ids are unchanged, both flows
