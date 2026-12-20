@@ -69,6 +69,18 @@ class TestUrlBuilders(unittest.TestCase):
         with self.assertRaises(ValueError):
             urls.build_inversion_url("X", self.NOW, product="LID")
 
+    def test_unknown_level_raises_value_error_everywhere(self):
+        # v0.7.3 (review F9): SDA/inversion builders raised KeyError while
+        # the AOD builders raise ValueError for an unknown level.
+        for builder in (urls.build_data_url, urls.build_daily_url):
+            with self.assertRaises(ValueError):
+                builder("X", self.NOW, level="9.9")
+        with self.assertRaises(ValueError):
+            urls.build_sda_url("X", self.NOW, level="9.9")
+        with self.assertRaises(ValueError):
+            urls.build_inversion_url(
+                "X", self.NOW, product="SSA", level="9.9")
+
     def test_site_stripped_in_new_urls(self):
         # Regression: an unstripped site makes AERONET return ALL stations.
         url = urls.build_daily_url(" Valladolid ", self.NOW)

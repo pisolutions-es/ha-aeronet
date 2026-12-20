@@ -3,6 +3,53 @@
 All notable changes to this project are documented here.
 Releases before v0.5.0 are described in the [GitHub releases](https://github.com/pisolutions-es/ha-aeronet/releases).
 
+## [0.7.3] - 2026-12-20
+
+Code-quality review pass (2026-12). Entity ids, unique_ids, the published
+state format and the config-entry schema are unchanged; no migration is
+needed and `requirements` stays empty.
+
+### Fixed
+
+- **Spectrum duplicated the main wavelength.** `channel_spectrum()` emitted
+  the main `aod` slot and its `aod_<nm>` channel slot (e.g. 500 nm twice);
+  the spectrum is now keyed by wavelength so each appears once.
+- **SDA series attributes carried 7/30 days under a `*_series_24h` name.**
+  `sda_fine_series_24h` / `sda_coarse_series_24h` are now windowed to the
+  last 24 h like the sensor value, and `sda_coarse` reads its
+  `fine_mode_fraction` at the coarse point's own timestamp.
+- **Non-AOD products leaked into the AOD sensors.** With AOD disabled (or
+  when the AOD fetch failed), the main `aod` sensor and `aod_24h` published
+  SDA fine mode / SSA / VOL numbers as AOD. Only the AOD payload owns the
+  AOD points series now; `last_data` falls back to the latest non-daily
+  product series.
+- **SSA main sensor now prefers 440 nm** as documented (it tried 500/550 nm
+  first).
+- **Channel-only payloads are parsed.** A station whose header carries only
+  non-preferred wavelengths (no `AOD_500/551/555/560nm`) promotes the first
+  discovered channel instead of raising `AeronetEmptyError`.
+- **Options flow could not save a stored channel set from another station.**
+  Stored explicit channel ids the current payload no longer detects stay
+  selectable, so the dialog validates.
+- **Station select state for duplicate names.** Duplicate station names are
+  listed only with a coordinate suffix; the select state now uses the
+  matching display label instead of the plain station name (which was not
+  one of its options). The options cache also refreshes when the current
+  station changes.
+- **Non-finite numbers are rejected.** `NaN`/`inf` cells in data rows, SDA
+  fractions, site metadata and site-list coordinates are skipped instead of
+  poisoning means and sensor states.
+- **URL builders reject unknown levels consistently** with `ValueError`
+  (`build_sda_url` / `build_inversion_url` raised `KeyError`).
+
+### Internal
+
+- Removed the unread `_sites_saved_at` state and unused imports; corrected
+  the `apply_series_budget` docstring.
+- The `tests_ha` fixture helper no longer double-shifts shared `AodPoint`
+  objects.
+- Tests: 257 stdlib tests (was 235) and 22 real-HA tests (was 20).
+
 ## [0.7.2] - 2026-11-03
 
 Resilience and log-noise fix for a full NASA outage. Entity ids, unique_ids,
@@ -50,7 +97,7 @@ migration is needed and `requirements` stays empty.
 
 ### Tests
 
-- Stdlib suite (`python3 -m unittest discover -s tests -t .`): 233 tests.
+- Stdlib suite (`python3 -m unittest discover -s tests -t .`): 235 tests.
   New coverage for the fail-fast paths, the configurable budget, the backoff
   schedule (threshold, doubling, 6 h cap, long configured intervals), the
   restore-on-recovery path, the single-warning/single-info logging contract

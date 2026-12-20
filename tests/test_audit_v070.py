@@ -143,6 +143,61 @@ class MultiProductFetchTests(_ClientSwap):
                             f"slot {slot} missing from the merged payload")
 
 
+class NonAodPointOwnershipTests(_ClientSwap):
+    """v0.7.3 (review F3): only the AOD payload owns ``data.points``.
+
+    With AOD disabled the parser put the product's primary slot (SDA fine
+    mode, SSA, VOL) into ``points``, so the main ``aod`` sensor and the
+    24 h mean published non-AOD numbers as AOD. The AOD series must come
+    from the AOD payload only; other products stay in ``values``.
+    """
+
+    def _sda(self):
+        sda = _data({"sda_fine": [], "sda_coarse": []}, with_points=False)
+        now = dt.datetime.now(dt.timezone.utc)
+        fine = parsers.AodPoint(
+            time=now, aod=0.08, wavelength="Fine_Mode_AOD_500nm[tau_f]")
+        coarse = parsers.AodPoint(
+            time=now, aod=0.12, wavelength="Coarse_Mode_AOD_500nm[tau_c]")
+        sda.points = [fine]
+        sda.values = {"sda_fine": [fine], "sda_coarse": [coarse]}
+        return sda
+
+    def test_sda_only_payload_does_not_fill_aod_points(self):
+        client = self.swap_client({("sda", 7): self._sda()})
+        coord = _coordinator(products=("SDA",))
+        data = self.poll(coord)
+        self.assertEqual(data.points, [],
+                         "SDA fine mode was published as AOD points")
+        self.assertTrue(data.values.get("sda_fine"))
+        self.assertTrue(data.values.get("sda_coarse"))
+
+    def test_aod_plus_sda_points_come_from_aod(self):
+        self.swap_client({
+            ("data", 7): _data(),
+            ("sda", 7): self._sda(),
+            ("daily", 7): _data({"aod_daily": []}, with_points=False),
+        })
+        coord = _coordinator(products=("AOD", "SDA"))
+        data = self.poll(coord)
+        self.assertTrue(data.points)
+        self.assertTrue(all(p.wavelength == "AOD_500nm"
+                            for p in data.points))
+
+    def test_aod_failure_keeps_previous_aod_points(self):
+        client = self.swap_client({
+            ("data", 7): _data(),
+            ("sda", 7): self._sda(),
+            ("daily", 7): _data({"aod_daily": []}, with_points=False),
+        })
+        coord = _coordinator(products=("AOD", "SDA"))
+        coord.data = self.poll(coord)
+        client.results[("data", 7)] = parsers.AeronetError("connection reset")
+        second = self.poll(coord)
+        # The retained AOD series (0.1) is served, not the SDA fine point.
+        self.assertEqual([p.aod for p in second.points], [0.1])
+
+
 class WindowWideningTests(_ClientSwap):
     """v0.7.0 (review M2): the window width that produced data is reused.
 
@@ -307,6 +362,72 @@ class PrimaryColumnFallbackTests(unittest.TestCase):
         # the main_channel marker is what stops a duplicate channel entity.
         self.assertIn("aod_551nm", data.values)
 
+    def test_channel_only_header_promotes_first_discovered_wavelength(self):
+        # v0.7.3 (review F5): a header with no AOD_500/551/555/560 column
+        # but other AOD_*nm channels must parse, not raise.
+        body = (
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),"
+            "AOD_340nm,AOD_440nm\n"
+            "Site,16:09:2026,08:25:04,0.11,0.30\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Site",
+            column_sets={"aod": parsers.AOD_COLUMNS},
+            channel_families=("aod",),
+        )
+        self.assertEqual([p.aod for p in data.points], [0.11])
+        self.assertEqual(data.points[0].wavelength, "AOD_340nm")
+        self.assertEqual(data.meta.extras.get("main_channel_aod"),
+                         "aod_340nm")
+        self.assertIn("aod_440nm", data.values)
+
+    def test_channel_only_header_skips_an_empty_first_channel(self):
+        body = (
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),"
+            "AOD_340nm,AOD_440nm\n"
+            "Site,16:09:2026,08:25:04,-999.0,0.30\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Site",
+            column_sets={"aod": parsers.AOD_COLUMNS},
+            channel_families=("aod",),
+        )
+        self.assertEqual([p.aod for p in data.points], [0.30])
+        self.assertEqual(data.points[0].wavelength, "AOD_440nm")
+        self.assertEqual(data.meta.extras.get("main_channel_aod"),
+                         "aod_440nm")
+
+    def test_header_without_any_aod_column_still_raises(self):
+        body = (
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),Foo\n"
+            "Site,16:09:2026,08:25:04,0.30\n"
+        )
+        with self.assertRaises(parsers.AeronetEmptyError):
+            parsers.parse_data_csv(
+                body, expected_site="Site",
+                column_sets={"aod": parsers.AOD_COLUMNS},
+                channel_families=("aod",),
+            )
+
+    def test_sda_payload_with_only_the_coarse_column_still_parses(self):
+        # Guard for the primary-slot selection touched by F5: a requested
+        # slot that resolved must still be chosen when the first one did not.
+        body = (
+            "AERONET_Site,Date_(dd:mm:yyyy),Time_(hh:mm:ss),"
+            "Coarse_Mode_AOD_500nm[tau_c]\n"
+            "Site,16:09:2026,08:25:04,0.12\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Site",
+            column_sets={
+                parsers.SDA_FINE_SLOT: parsers.SDA_FINE_COLUMNS,
+                parsers.SDA_COARSE_SLOT: parsers.SDA_COARSE_COLUMNS,
+            },
+        )
+        self.assertEqual([p.aod for p in data.points], [0.12])
+        self.assertEqual(data.points[0].wavelength,
+                         "Coarse_Mode_AOD_500nm[tau_c]")
+
     def test_preferred_column_wins_when_it_has_data(self):
         body = _csv([
             ["Site", "16:09:2026", "08:25:04", 259, 259.35,
@@ -335,6 +456,37 @@ class SpectrumTests(unittest.TestCase):
         self.assertEqual([val for _, val in spec], [0.3, 0.2, 0.12])
         # The ssa family is separate.
         self.assertEqual(parsers.channel_spectrum(data, "ssa"), [])
+
+    def test_spectrum_has_no_duplicate_wavelengths(self):
+        # v0.7.3 (review F1): the main `aod` slot and its `aod_500nm` channel
+        # slot both carry the main wavelength. A real payload therefore
+        # listed 500 nm twice; each wavelength must appear exactly once.
+        import tests.test_channels as tc
+        body = tc.fixture("valladolid_aod_all.csv")
+        data = parsers.parse_data_csv(
+            body, expected_site="Valladolid",
+            column_sets={"aod": parsers.AOD_COLUMNS},
+            channel_families=("aod",),
+        )
+        spec = parsers.channel_spectrum(data, "aod")
+        nms = [nm for nm, _ in spec]
+        self.assertEqual(len(nms), len(set(nms)),
+                         f"duplicate wavelengths in spectrum: {nms}")
+        self.assertEqual(nms, sorted(nms))
+        self.assertEqual(nms.count(500), 1)
+        self.assertIn(340, nms)
+        self.assertIn(1020, nms)
+
+    def test_spectrum_dedupes_main_and_channel_slot(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        data = _data(with_points=False)
+        data.values = {
+            "aod": [parsers.AodPoint(time=now, aod=0.2, wavelength="AOD_500nm")],
+            "aod_500nm": [parsers.AodPoint(time=now, aod=0.2,
+                                           wavelength="AOD_500nm")],
+        }
+        self.assertEqual(parsers.channel_spectrum(data, "aod"),
+                         [[500, 0.2]])
 
     def test_angstrom_exponent(self):
         now = dt.datetime.now(dt.timezone.utc)

@@ -48,10 +48,19 @@ def _shift(data: parsers.AeronetData, now: dt.datetime) -> parsers.AeronetData:
     if not times:
         return data
     delta = now - max(times)
+    # v0.7.3 (review F12): data.points and data.values["aod"] share the same
+    # AodPoint objects; shift each object once by identity.
+    seen: set[int] = set()
     for point in data.points:
+        if id(point) in seen:
+            continue
+        seen.add(id(point))
         point.time = point.time + delta
     for series in data.values.values():
         for point in series:
+            if id(point) in seen:
+                continue
+            seen.add(id(point))
             point.time = point.time + delta
     return data
 
@@ -99,7 +108,7 @@ def fake_client(monkeypatch):
     return FakeClient
 
 
-def _entry() -> MockConfigEntry:
+def _entry(*, options: dict | None = None) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         version=ENTRY_VERSION,
@@ -111,6 +120,7 @@ def _entry() -> MockConfigEntry:
             CONF_INTERVAL_MIN: 60,
             CONF_PRODUCTS: [PRODUCT_AOD],
         },
+        options=options,
         entry_id="aeronet_test",
     )
 
@@ -133,6 +143,21 @@ def _state_for(hass, entry, unique_suffix: str):
     state = hass.states.get(entity_id)
     assert state is not None
     return state
+
+
+def test_shift_moves_each_point_once():
+    """v0.7.3 (review F12): data.points and data.values["aod"] share the
+    same AodPoint objects; shifting both loops moved the main series twice
+    and left it in the future."""
+    data = parsers.parse_data_csv(
+        _fixture("valladolid_aod_all.csv"),
+        expected_site="Valladolid",
+        channel_families=("aod",),
+    )
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    shifted = _shift(data, now)
+    assert max(p.time for p in shifted.points) == now
+    assert shifted.points[-1].time == shifted.values["aod"][-1].time
 
 
 async def test_setup_creates_sensors_with_values(hass, fake_client):

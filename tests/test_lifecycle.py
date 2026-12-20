@@ -425,7 +425,10 @@ class StationSwitchNonBlockingTests(unittest.TestCase):
 
         entry = FakeEntry(data={"site": "Old"})
         coord = FakeDataCoord()
-        sites = types.SimpleNamespace(data=[{"name": "Madrid"}])
+        import custom_components.aeronet.parsers as parsers
+        sites = types.SimpleNamespace(data=[
+            parsers.Site(name="Madrid", longitude=1.0, latitude=2.0,
+                         elevation=0.0)])
         ent = select_mod.AeronetSiteSelect(coord, sites, entry)
         ent.hass = FakeHass()
         return ent, coord

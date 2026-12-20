@@ -10,6 +10,7 @@ import datetime as dt
 import io
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,10 +92,12 @@ VOL_SLOT = "vol"
 AOD_COLUMNS = AOD_WAVELENGTHS
 SDA_FINE_COLUMNS = ("Fine_Mode_AOD_500nm[tau_f]", "Fine_Mode_AOD_500nm")
 SDA_COARSE_COLUMNS = ("Coarse_Mode_AOD_500nm[tau_c]", "Coarse_Mode_AOD_500nm")
+# Preferred SSA wavelength is 440 nm (documented in README and the
+# standard AERONET inversion channel); the rest are fallbacks.
 SSA_COLUMNS = (
+    "Single_Scattering_Albedo[440nm]",
     "Single_Scattering_Albedo[500nm]",
     "Single_Scattering_Albedo[550nm]",
-    "Single_Scattering_Albedo[440nm]",
     "Single_Scattering_Albedo[675nm]",
     "Single_Scattering_Albedo[870nm]",
     "Single_Scattering_Albedo[1020nm]",
@@ -111,14 +114,13 @@ SDA_FRACTION_COLUMNS = ("FineModeFraction_500nm[eta]", "FineModeFraction_500nm")
 # Coincident_AOD440nm, *_Input_AOD, Scattering_Angle_Bin_*[440nm]) never
 # become channels. VOL is deliberately absent: its columns (VolC-T/F/C,
 # REff-T) are size-retrieval components, not wavelengths.
-import re as _ch_re  # noqa: E402  (module already imports stdlib at top)
 
-_CHANNEL_ID_RE = _ch_re.compile(r"^(aod|ssa)_(\d+)nm$")
+_CHANNEL_ID_RE = re.compile(r"^(aod|ssa)_(\d+)nm$")
 
 # family -> (column regex, main-slot name whose column is the "main channel")
 CHANNEL_FAMILY_COLUMNS = {
-    "aod": _ch_re.compile(r"^AOD_(\d+)nm$"),
-    "ssa": _ch_re.compile(r"^Single_Scattering_Albedo\[(\d+)nm\]$"),
+    "aod": re.compile(r"^AOD_(\d+)nm$"),
+    "ssa": re.compile(r"^Single_Scattering_Albedo\[(\d+)nm\]$"),
 }
 CHANNEL_FAMILY_MAIN_SLOT = {"aod": "aod", "ssa": SSA_SLOT}
 
@@ -177,7 +179,10 @@ def channel_spectrum(data: "AeronetData", family: str) -> list[list[int | float]
     wavelength and carries the numeric wavelength, so a chart does not have
     to parse labels. The main-sensor wavelength is included.
     """
-    out: list[tuple[int, float]] = []
+    # v0.7.3 (review F1): the main slot and its channel slot (e.g. "aod" and
+    # "aod_500nm") carry the same wavelength, so keying by nm keeps each
+    # wavelength exactly once in the spectrum.
+    by_nm: dict[int, float] = {}
     for slot, series in data.values.items():
         if not series:
             continue
@@ -196,8 +201,8 @@ def channel_spectrum(data: "AeronetData", family: str) -> list[list[int | float]
                 continue
         else:
             continue
-        out.append((nm, round(series[-1].aod, 4)))
-    return [[nm, val] for nm, val in sorted(out)]
+        by_nm[nm] = round(series[-1].aod, 4)
+    return [[nm, by_nm[nm]] for nm in sorted(by_nm)]
 
 
 def angstrom_440_870(data: "AeronetData") -> float | None:
@@ -248,9 +253,7 @@ def _canonical_site(site: str) -> str:
 
 # Suffix pattern for disambiguating genuinely duplicated station names in
 # the dropdown (see dedupe_display_names).
-import re as _re
-
-_DISPLAY_SUFFIX_RE = _re.compile(r" \(-?\d+\.\d{2}, ?-?\d+\.\d{2}\)$")
+_DISPLAY_SUFFIX_RE = re.compile(r" \(-?\d+\.\d{2}, ?-?\d+\.\d{2}\)$")
 
 
 def dedupe_display_names(sites) -> list[str]:
@@ -321,16 +324,22 @@ def parse_site_list(body: str) -> list[Site]:
         if len(row) <= max(i_name, i_lon, i_lat, i_elev):
             continue
         try:
-            sites.append(
-                Site(
-                    name=row[i_name].strip(),
-                    longitude=float(row[i_lon]),
-                    latitude=float(row[i_lat]),
-                    elevation=float(row[i_elev]),
-                )
-            )
+            lon = float(row[i_lon])
+            lat = float(row[i_lat])
+            elev = float(row[i_elev])
         except ValueError:
             continue  # skip malformed rows
+        if not (math.isfinite(lon) and math.isfinite(lat)
+                and math.isfinite(elev)):
+            continue  # skip NaN/inf coordinates (v0.7.3, review F8)
+        sites.append(
+            Site(
+                name=row[i_name].strip(),
+                longitude=lon,
+                latitude=lat,
+                elevation=elev,
+            )
+        )
     if not sites:
         raise AeronetEmptyError("site list contains no rows")
     return sites
@@ -412,15 +421,11 @@ def parse_data_csv(
         col = _pick(idx, candidates)
         if col is not None:
             resolved[slot] = col
-    if not resolved:
-        raise AeronetEmptyError(
-            "none of the requested columns in response: "
-            + ", ".join(sorted(c for cs in column_sets.values() for c in cs))
-        )
-    primary_slot = next(
-        (s for s in column_sets if s in resolved and s == "aod"),
-        next(s for s in column_sets if s in resolved),
-    )
+    primary_slot = "aod" if "aod" in column_sets else next(iter(column_sets))
+    if primary_slot not in resolved:
+        # Prefer any requested slot that did resolve (e.g. SDA coarse only).
+        primary_slot = next(
+            (s for s in column_sets if s in resolved), primary_slot)
 
     # v0.4.0: keep every wavelength column of the requested families as its
     # own channel series alongside the preferred-column main slot.
@@ -436,12 +441,41 @@ def parse_data_csv(
             slot = channel_id(family, int(m.group(1)))
             if slot not in resolved:
                 resolved[slot] = col_idx
+
+    # v0.7.3 (review F5): a station whose header carries only non-preferred
+    # wavelengths (no AOD_500/551/555/560nm) still reports usable channels.
+    # Promote the first discovered channel of the primary family instead of
+    # rejecting the whole payload.
+    if primary_slot not in resolved:
+        family = next(
+            (fam for fam, main in CHANNEL_FAMILY_MAIN_SLOT.items()
+             if main == primary_slot), None)
+        pattern = CHANNEL_FAMILY_COLUMNS.get(family) if family else None
+        promoted_col = None
+        if pattern is not None:
+            for col_idx, col_name in enumerate(header):
+                if pattern.match(col_name):
+                    promoted_col = col_idx
+                    break
+        if promoted_col is None:
+            raise AeronetEmptyError(
+                "none of the requested columns in response: "
+                + ", ".join(sorted(c for cs in column_sets.values()
+                                   for c in cs))
+            )
+        resolved[primary_slot] = promoted_col
+
+    # Record which channel the main sensor reads (so channel entities skip
+    # the duplicate); computed after any channel-only promotion.
+    for family in channel_families:
         main_slot = CHANNEL_FAMILY_MAIN_SLOT.get(family)
         main_col = resolved.get(main_slot) if main_slot else None
-        if main_col is not None:
-            mm = pattern.match(header[main_col])
-            if mm:
-                main_channels[family] = channel_id(family, int(mm.group(1)))
+        if main_col is None:
+            continue
+        pattern = CHANNEL_FAMILY_COLUMNS.get(family)
+        mm = pattern.match(header[main_col]) if pattern else None
+        if mm:
+            main_channels[family] = channel_id(family, int(mm.group(1)))
     # v0.7.0 (review C2): the preferred column of the primary slot can be
     # present in the header while every one of its rows is -999 (stations
     # without that filter — e.g. no 500 nm channel). Parse the remaining
@@ -493,8 +527,8 @@ def parse_data_csv(
                 val = float(row[col])
             except (ValueError, IndexError):
                 continue
-            if val < 0:
-                continue  # -999 no-data (and noisy negatives)
+            if not math.isfinite(val) or val < 0:
+                continue  # NaN/inf, -999 no-data (and noisy negatives)
             series[slot].append(
                 AodPoint(time=when, aod=val, wavelength=header[col])
             )
@@ -504,16 +538,22 @@ def parse_data_csv(
                     frac = float(row[frac_col])
                 except (ValueError, IndexError):
                     frac = NODATA
-                if frac >= 0:
+                if math.isfinite(frac) and frac >= 0:
                     fractions[when.isoformat()] = round(frac, 4)
         if row_ok and meta.name == "":
             meta.name = site_name
             try:
-                meta.latitude = float(row[idx["Site_Latitude(Degrees)"]])
-                meta.longitude = float(row[idx["Site_Longitude(Degrees)"]])
-                meta.elevation = float(row[idx["Site_Elevation(m)"]])
+                lat = float(row[idx["Site_Latitude(Degrees)"]])
+                lon = float(row[idx["Site_Longitude(Degrees)"]])
+                elev = float(row[idx["Site_Elevation(m)"]])
             except (KeyError, ValueError):
                 pass
+            else:
+                if math.isfinite(lat) and math.isfinite(lon) \
+                        and math.isfinite(elev):
+                    meta.latitude = lat
+                    meta.longitude = lon
+                    meta.elevation = elev
             ldp_col = idx.get("Last_Date_Processed")
             if ldp_col is not None:
                 try:
@@ -532,19 +572,31 @@ def parse_data_csv(
     # v0.7.0 (review C2): if the preferred column carried no data at all,
     # promote the first candidate column that did, and record it as the
     # main channel of its family so no duplicate channel entity is created.
+    # v0.7.3 (review F5): channel columns of the primary family are also
+    # candidates, so a channel-only header still gets a main series.
     if not series[primary_slot]:
-        for alt, col in alt_columns.items():
-            if not series[alt]:
+        family = next(
+            (fam for fam, main in CHANNEL_FAMILY_MAIN_SLOT.items()
+             if main == primary_slot), None)
+        fallback: list[tuple[str, int]] = list(alt_columns.items())
+        if family is not None:
+            for slot, col in resolved.items():
+                if (slot != primary_slot
+                        and slot.startswith(f"{family}_")
+                        and col != resolved.get(primary_slot)):
+                    fallback.append((slot, col))
+        for slot_key, col in fallback:
+            if not series.get(slot_key):
                 continue
-            series[primary_slot] = series[alt]
+            series[primary_slot] = series[slot_key]
             chosen = header[col]
-            for family, main_slot in CHANNEL_FAMILY_MAIN_SLOT.items():
+            for fam, main_slot in CHANNEL_FAMILY_MAIN_SLOT.items():
                 if main_slot != primary_slot:
                     continue
-                pattern = CHANNEL_FAMILY_COLUMNS.get(family)
+                pattern = CHANNEL_FAMILY_COLUMNS.get(fam)
                 mm = pattern.match(chosen) if pattern else None
                 if mm:
-                    main_channels[family] = channel_id(family, int(mm.group(1)))
+                    main_channels[fam] = channel_id(fam, int(mm.group(1)))
             break
     for alt in alt_columns:
         series.pop(alt, None)
@@ -583,6 +635,25 @@ def parse_data_csv(
 
 def latest_point(data: AeronetData) -> AodPoint | None:
     return data.points[-1] if data.points else None
+
+
+def latest_timestamp(data: AeronetData) -> dt.datetime | None:
+    """Latest measurement timestamp across a payload.
+
+    v0.7.3 (review F3): ``data.points`` only carries the AOD series. When
+    AOD is disabled the payload still has product series (SDA/SSA/VOL), so
+    fall back to the latest non-daily series point; the daily average row
+    is excluded because it is stamped 12:00 UTC regardless of measurement
+    time (it can be ahead of *now*).
+    """
+    if data.points:
+        return data.points[-1].time
+    times = [
+        series[-1].time
+        for slot, series in data.values.items()
+        if slot != AOD_DAILY_SLOT and series
+    ]
+    return max(times) if times else None
 
 
 def last_24h_mean_with_window(
@@ -672,10 +743,26 @@ def latest_value(
 
 
 def value_series(
-    data: AeronetData, slot: str, points: list[AodPoint] | None = None
+    data: AeronetData,
+    slot: str,
+    points: list[AodPoint] | None = None,
+    *,
+    hours: int | None = None,
+    now: dt.datetime | None = None,
 ) -> list[list[str | float]]:
-    """[iso_time, value] pairs of a product series for graphing attributes."""
+    """[iso_time, value] pairs of a product series for graphing attributes.
+
+    v0.7.3 (review F2): with ``hours`` the series is anchored on *now* (the
+    same rule as ``latest_value``), so an attribute named ``*_series_24h``
+    only carries the last 24 h instead of the whole 7/30-day payload.
+    """
     pts = points if points is not None else (data.values.get(slot) or [])
+    if hours is not None:
+        ref = (now or dt.datetime.now(dt.timezone.utc)).astimezone(
+            dt.timezone.utc
+        )
+        cutoff = ref - dt.timedelta(hours=hours)
+        pts = [p for p in pts if p.time >= cutoff]
     return [[p.time.isoformat(), p.aod] for p in pts]
 
 

@@ -41,6 +41,39 @@ class FakeDataCoord:
     def __init__(self, site="Old"):
         self.site = site
 
+    async def set_site(self, site):
+        self.site = site
+
+
+class _FakeTask:
+    def __init__(self, coro):
+        self.coro = coro
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+        self.coro.close()
+
+    def done(self):
+        return False
+
+
+class _FakeConfigEntries:
+    def async_update_entry(self, entry, *, data=None, title=None):
+        if data:
+            entry.data = {**entry.data, **data}
+
+
+class _FakeSelectHass:
+    def __init__(self):
+        self.config_entries = _FakeConfigEntries()
+        self.created_tasks = []
+
+    def async_create_task(self, coro):
+        task = _FakeTask(coro)
+        self.created_tasks.append(task)
+        return task
+
 
 def _point(minute: int, aod: float = 0.2) -> parsers.AodPoint:
     return parsers.AodPoint(
@@ -117,6 +150,42 @@ class SelectOptionsDedupeTests(unittest.TestCase):
         ent = self._entity(sites, coord_site="Madrid")
         self.assertEqual(ent.options.count("Madrid"), 1)
 
+    def test_current_option_is_one_of_the_options_for_duplicate_names(self):
+        # v0.7.3 (review F7): duplicate names are only listed with a
+        # coordinate suffix, so the state must be the matching display label.
+        sites = [
+            parsers.Site(name="Twin", longitude=1.0, latitude=2.0,
+                         elevation=0.0),
+            parsers.Site(name="Twin", longitude=3.0, latitude=4.0,
+                         elevation=0.0),
+        ]
+        ent = self._entity(sites, coord_site="Twin")
+        self.assertIn(ent._attr_current_option, ent.options)
+
+    def test_select_option_keeps_the_display_label_in_state(self):
+        sites = [
+            parsers.Site(name="Twin", longitude=1.0, latitude=2.0,
+                         elevation=0.0),
+            parsers.Site(name="Twin", longitude=3.0, latitude=4.0,
+                         elevation=0.0),
+        ]
+        ent = self._entity(sites, coord_site="Madrid")
+        ent.hass = _FakeSelectHass()
+        asyncio.run(ent.async_select_option("Twin (2.00,1.00)"))
+        self.assertEqual(ent._attr_current_option, "Twin (2.00,1.00)")
+        self.assertIn(ent._attr_current_option, ent.options)
+        self.assertEqual(ent._entry.data["site"], "Twin")
+        for task in ent.hass.created_tasks:
+            task.coro.close()
+
+    def test_options_cache_invalidates_when_current_station_changes(self):
+        sites = [parsers.Site(name="Madrid", longitude=1.0, latitude=2.0,
+                              elevation=0.0)]
+        ent = self._entity(sites, coord_site="Madrid")
+        self.assertIn("Madrid", ent.options)
+        ent._data_coord.site = "Barajas"
+        self.assertIn("Barajas", ent.options)
+
 
 class SensorStateTests(unittest.TestCase):
     """M5 follow-up: native_value/attributes read real coordinator data."""
@@ -140,6 +209,90 @@ class SensorStateTests(unittest.TestCase):
     def test_last_data_is_latest_timestamp(self):
         ent = self._sensor_with_data("last_data")
         self.assertEqual(ent.native_value, _point(30).time)
+
+    def test_last_data_falls_back_to_product_series_without_aod(self):
+        # v0.7.3 (review F3): product-only payloads have no AOD points;
+        # last_data still reports the latest non-daily measurement.
+        now = dt.datetime.now(dt.timezone.utc)
+        data = parsers.AeronetData(
+            meta=parsers.SiteMeta(name="X", latitude=1, longitude=2,
+                                  elevation=3))
+        data.points = []
+        data.values = {
+            "aod_daily": [parsers.AodPoint(time=now, aod=0.1,
+                                           wavelength="AOD_500nm")],
+            "sda_fine": [parsers.AodPoint(
+                time=now - dt.timedelta(hours=1), aod=0.08,
+                wavelength="Fine_Mode_AOD_500nm[tau_f]")],
+        }
+        coord = types.SimpleNamespace(
+            data=data, last_update_success=True, site="X")
+        desc = next(d for d in sensor_mod.SENSORS if d.key == "last_data")
+        ent = sensor_mod.AeronetSensor(coord, FakeEntry(data={"site": "X"}),
+                                       desc)
+        self.assertEqual(ent.native_value, now - dt.timedelta(hours=1))
+
+
+class SdaSeriesAttributeTests(unittest.TestCase):
+    """v0.7.3 (review F2): the SDA *_series_24h attributes must hold the
+    last 24 h, not the whole 7/30-day payload, and the coarse sensor must
+    read its fine_mode_fraction at its own latest point time."""
+
+    def _sensor(self, key, values, extras=None):
+        data = parsers.AeronetData(
+            meta=parsers.SiteMeta(name="X", latitude=1, longitude=2,
+                                  elevation=3, extras=extras or {}))
+        data.values = values
+        data.points = values.get("aod", [])
+        coord = types.SimpleNamespace(
+            data=data, last_update_success=True, site="X")
+        desc = next(d for descs in sensor_mod.PRODUCT_SENSORS.values()
+                    for d in descs if d.key == key)
+        return sensor_mod.AeronetSensor(coord, FakeEntry(data={"site": "X"}),
+                                        desc)
+
+    def test_sda_series_attribute_is_windowed_to_24h(self):
+        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        old = now - dt.timedelta(hours=48)
+        fresh = now - dt.timedelta(hours=2)
+        values = {"sda_fine": [
+            parsers.AodPoint(time=old, aod=0.05, wavelength="Fine"),
+            parsers.AodPoint(time=fresh, aod=0.08, wavelength="Fine"),
+        ]}
+        ent = self._sensor("sda_fine", values)
+        series = ent.extra_state_attributes["sda_fine_series_24h"]
+        self.assertEqual([iso for iso, _ in series],
+                         [fresh.isoformat()])
+        self.assertEqual(ent.native_value, 0.08)
+
+    def test_stale_sda_series_attribute_is_empty(self):
+        old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=48)
+        values = {"sda_fine": [
+            parsers.AodPoint(time=old, aod=0.05, wavelength="Fine"),
+        ]}
+        ent = self._sensor("sda_fine", values)
+        self.assertEqual(ent.extra_state_attributes["sda_fine_series_24h"],
+                         [])
+        self.assertIsNone(ent.native_value)
+
+    def test_coarse_sensor_reads_fraction_at_its_own_point(self):
+        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        t_fine = now - dt.timedelta(hours=3)
+        t_coarse = now - dt.timedelta(hours=1)
+        values = {
+            "sda_fine": [parsers.AodPoint(time=t_fine, aod=0.08,
+                                          wavelength="Fine")],
+            "sda_coarse": [parsers.AodPoint(time=t_coarse, aod=0.12,
+                                            wavelength="Coarse")],
+        }
+        extras = {"fine_mode_fraction": {
+            t_fine.isoformat(): 0.5,
+            t_coarse.isoformat(): 0.9,
+        }}
+        ent = self._sensor("sda_coarse", values, extras=extras)
+        self.assertEqual(ent.extra_state_attributes["fine_mode_fraction"],
+                         0.9)
+        self.assertEqual(ent.native_value, 0.12)
 
 
 class Aod24hWindowAttributeTests(unittest.TestCase):

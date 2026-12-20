@@ -1,9 +1,7 @@
 """Sensor platform for the NASA AERONET integration."""
 from __future__ import annotations
 
-import datetime as dt
 import json
-import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -36,24 +34,21 @@ from .parsers import (
     SSA_SLOT,
     VOL_SLOT,
     angstrom_440_870,
-    channel_id,
     channel_label,
     channel_nm,
     channel_spectrum,
     daily_series,
     latest_point,
+    latest_timestamp,
     latest_value,
     last_24h_mean_with_window,
     last_days_series,
-    mean_last_24h,
     points_recent,
     points_today,
     recent_points,
     today_series,
     value_series,
 )
-
-_LOGGER = logging.getLogger(__name__)
 
 # Recorder cap per state's attributes is 16 KiB (HA core). Keep a margin:
 # any channel sensor whose attributes would serialize past this budget
@@ -183,8 +178,9 @@ def channel_series_attrs(today: list, recent: list) -> dict:
     HA's recorder refuses state objects whose serialized attributes exceed
     16 KiB. Full series live on the main 500 nm AOD sensor; channel
     sensors carry their own series *only while they fit* under
-    ATTRS_BYTE_BUDGET: recent_points_24h is dropped first, then
-    today_series, and the loss is flagged with ``series_limited: true``.
+    ATTRS_BYTE_BUDGET: the largest raw series is decimated (then dropped)
+    until the payload fits, and the loss is flagged with
+    ``series_limited: true``.
     """
     attrs: dict[str, Any] = {"today_series": today,
                              "recent_points_24h": recent}
@@ -210,9 +206,9 @@ def apply_series_budget(attrs: dict) -> dict:
     series_keys = ("recent_points_24h", "today_series")
 
     def _candidates():
-        # Fixed documented order: recent_points_24h first, then
-        # today_series, then any product-specific *_series_24h (largest
-        # first among those).
+        # Candidate raw-series keys: the documented series names plus any
+        # product-specific *_series_24h; trimming always picks the largest
+        # serialized series first (see below).
         out = [k for k in series_keys if k in attrs]
         extras = [k for k in attrs
                   if k.endswith("_series_24h") and k not in series_keys]
@@ -381,9 +377,7 @@ class AeronetSensor(CoordinatorEntity, SensorEntity):
             p = latest_value(data, VOL_SLOT, hours=26)
             return round(p.aod, 6) if p else None
         if key == "last_data":
-            if not data.points:
-                return None
-            return data.points[-1].time
+            return latest_timestamp(data)
         if key == "latitude":
             return data.meta.latitude if data.meta.latitude > -900 else None
         if key == "longitude":
@@ -427,10 +421,12 @@ class AeronetSensor(CoordinatorEntity, SensorEntity):
         if key in ("sda_fine", "sda_coarse"):
             slot = SDA_FINE_SLOT if key == "sda_fine" else SDA_COARSE_SLOT
             attrs = apply_series_budget({
-                f"{key}_series_24h": value_series(data, slot),
+                f"{key}_series_24h": value_series(data, slot, hours=24),
             })
             fractions = data.meta.extras.get("fine_mode_fraction")
-            p = latest_value(data, SDA_FINE_SLOT, hours=24)
+            # v0.7.3 (review F2): the coarse sensor looks the fraction up at
+            # its own latest point time, not at the fine slot's point.
+            p = latest_value(data, slot, hours=24)
             if fractions and p is not None:
                 attrs["fine_mode_fraction"] = fractions.get(p.time.isoformat())
             return attrs
