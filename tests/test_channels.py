@@ -98,6 +98,27 @@ class TestParserKeepsAllChannels(unittest.TestCase):
         )
         self.assertEqual(list(legacy.values), ["aod"])
 
+    def test_ssa_prefers_440nm_over_500nm(self):
+        # v0.7.3 (review F4): README documents 440 nm as the preferred SSA
+        # wavelength; SSA_COLUMNS used to try 500/550 nm first.
+        body = (
+            "AERONET_Site,Date_(dd:mm:yyyy),Time_(hh:mm:ss),"
+            "Single_Scattering_Albedo[500nm],"
+            "Single_Scattering_Albedo[440nm]\n"
+            "Valladolid,10:09:2026,09:00:00,0.90,0.80\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Valladolid",
+            column_sets={parsers.SSA_SLOT: parsers.SSA_COLUMNS},
+            channel_families=("ssa",),
+        )
+        self.assertEqual(data.points[0].wavelength,
+                         "Single_Scattering_Albedo[440nm]")
+        self.assertAlmostEqual(data.points[0].aod, 0.80)
+        self.assertEqual(data.meta.extras.get("main_channel_ssa"),
+                         "ssa_440nm")
+        self.assertIn("ssa_500nm", data.values)
+
     def test_ssa_channels(self):
         data = parsers.parse_data_csv(
             fixture("valladolid_ssa.csv"),

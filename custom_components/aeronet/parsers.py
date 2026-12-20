@@ -91,10 +91,12 @@ VOL_SLOT = "vol"
 AOD_COLUMNS = AOD_WAVELENGTHS
 SDA_FINE_COLUMNS = ("Fine_Mode_AOD_500nm[tau_f]", "Fine_Mode_AOD_500nm")
 SDA_COARSE_COLUMNS = ("Coarse_Mode_AOD_500nm[tau_c]", "Coarse_Mode_AOD_500nm")
+# Preferred SSA wavelength is 440 nm (documented in README and the
+# standard AERONET inversion channel); the rest are fallbacks.
 SSA_COLUMNS = (
+    "Single_Scattering_Albedo[440nm]",
     "Single_Scattering_Albedo[500nm]",
     "Single_Scattering_Albedo[550nm]",
-    "Single_Scattering_Albedo[440nm]",
     "Single_Scattering_Albedo[675nm]",
     "Single_Scattering_Albedo[870nm]",
     "Single_Scattering_Albedo[1020nm]",
