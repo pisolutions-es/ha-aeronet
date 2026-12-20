@@ -326,16 +326,22 @@ def parse_site_list(body: str) -> list[Site]:
         if len(row) <= max(i_name, i_lon, i_lat, i_elev):
             continue
         try:
-            sites.append(
-                Site(
-                    name=row[i_name].strip(),
-                    longitude=float(row[i_lon]),
-                    latitude=float(row[i_lat]),
-                    elevation=float(row[i_elev]),
-                )
-            )
+            lon = float(row[i_lon])
+            lat = float(row[i_lat])
+            elev = float(row[i_elev])
         except ValueError:
             continue  # skip malformed rows
+        if not (math.isfinite(lon) and math.isfinite(lat)
+                and math.isfinite(elev)):
+            continue  # skip NaN/inf coordinates (v0.7.3, review F8)
+        sites.append(
+            Site(
+                name=row[i_name].strip(),
+                longitude=lon,
+                latitude=lat,
+                elevation=elev,
+            )
+        )
     if not sites:
         raise AeronetEmptyError("site list contains no rows")
     return sites
@@ -523,8 +529,8 @@ def parse_data_csv(
                 val = float(row[col])
             except (ValueError, IndexError):
                 continue
-            if val < 0:
-                continue  # -999 no-data (and noisy negatives)
+            if not math.isfinite(val) or val < 0:
+                continue  # NaN/inf, -999 no-data (and noisy negatives)
             series[slot].append(
                 AodPoint(time=when, aod=val, wavelength=header[col])
             )
@@ -534,16 +540,22 @@ def parse_data_csv(
                     frac = float(row[frac_col])
                 except (ValueError, IndexError):
                     frac = NODATA
-                if frac >= 0:
+                if math.isfinite(frac) and frac >= 0:
                     fractions[when.isoformat()] = round(frac, 4)
         if row_ok and meta.name == "":
             meta.name = site_name
             try:
-                meta.latitude = float(row[idx["Site_Latitude(Degrees)"]])
-                meta.longitude = float(row[idx["Site_Longitude(Degrees)"]])
-                meta.elevation = float(row[idx["Site_Elevation(m)"]])
+                lat = float(row[idx["Site_Latitude(Degrees)"]])
+                lon = float(row[idx["Site_Longitude(Degrees)"]])
+                elev = float(row[idx["Site_Elevation(m)"]])
             except (KeyError, ValueError):
                 pass
+            else:
+                if math.isfinite(lat) and math.isfinite(lon) \
+                        and math.isfinite(elev):
+                    meta.latitude = lat
+                    meta.longitude = lon
+                    meta.elevation = elev
             ldp_col = idx.get("Last_Date_Processed")
             if ldp_col is not None:
                 try:

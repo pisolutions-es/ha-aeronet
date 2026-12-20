@@ -173,6 +173,45 @@ class TestChannelDetectionEdgeCases(unittest.TestCase):
         self.assertIn("aod_1020nm", data.values)
         self.assertEqual(data.values["aod_1020nm"], [])
 
+    def test_non_finite_values_are_rejected(self):
+        # v0.7.3 (review F8): NaN/inf parse as floats and used to pass the
+        # `val < 0` guard, poisoning means and sensor states.
+        header = "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),AOD_500nm"
+        rows = [
+            "V,17:09:2026,12:00:00,0.1",
+            "V,17:09:2026,12:05:00,NaN",
+            "V,17:09:2026,12:10:00,inf",
+            "V,17:09:2026,12:15:00,-inf",
+            "V,17:09:2026,12:20:00,0.2",
+        ]
+        data = parsers.parse_data_csv(header + "\n" + "\n".join(rows) + "\n")
+        self.assertEqual([p.aod for p in data.points], [0.1, 0.2])
+
+    def test_non_finite_sda_fraction_is_skipped(self):
+        header = (
+            "AERONET_Site,Date_(dd:mm:yyyy),Time_(hh:mm:ss),"
+            "Fine_Mode_AOD_500nm[tau_f],FineModeFraction_500nm[eta]"
+        )
+        row = "V,17:09:2026,12:00:00,0.08,NaN"
+        data = parsers.parse_data_csv(
+            header + "\n" + row + "\n",
+            column_sets={parsers.SDA_FINE_SLOT: parsers.SDA_FINE_COLUMNS},
+        )
+        self.assertEqual([p.aod for p in data.points], [0.08])
+        self.assertEqual(data.meta.extras.get("fine_mode_fraction"), None)
+
+    def test_site_list_non_finite_coordinates_are_skipped(self):
+        body = (
+            "AERONET_Database_Site_List,version 3\n"
+            "Site_Name,Longitude(decimal_degrees),Latitude(decimal_degrees),"
+            "Elevation(m)\n"
+            "Good,1.0,2.0,3.0\n"
+            "Bad,NaN,2.0,3.0\n"
+            "Inf,1.0,inf,3.0\n"
+        )
+        sites = parsers.parse_site_list(body)
+        self.assertEqual([s.name for s in sites], ["Good"])
+
     def test_malformed_rows_interleaved_are_skipped(self):
         # Rows that are truncated, carry unparseable dates/times, an empty
         # site cell, or a non-numeric value are dropped; the valid rows
