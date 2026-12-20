@@ -143,6 +143,61 @@ class MultiProductFetchTests(_ClientSwap):
                             f"slot {slot} missing from the merged payload")
 
 
+class NonAodPointOwnershipTests(_ClientSwap):
+    """v0.7.3 (review F3): only the AOD payload owns ``data.points``.
+
+    With AOD disabled the parser put the product's primary slot (SDA fine
+    mode, SSA, VOL) into ``points``, so the main ``aod`` sensor and the
+    24 h mean published non-AOD numbers as AOD. The AOD series must come
+    from the AOD payload only; other products stay in ``values``.
+    """
+
+    def _sda(self):
+        sda = _data({"sda_fine": [], "sda_coarse": []}, with_points=False)
+        now = dt.datetime.now(dt.timezone.utc)
+        fine = parsers.AodPoint(
+            time=now, aod=0.08, wavelength="Fine_Mode_AOD_500nm[tau_f]")
+        coarse = parsers.AodPoint(
+            time=now, aod=0.12, wavelength="Coarse_Mode_AOD_500nm[tau_c]")
+        sda.points = [fine]
+        sda.values = {"sda_fine": [fine], "sda_coarse": [coarse]}
+        return sda
+
+    def test_sda_only_payload_does_not_fill_aod_points(self):
+        client = self.swap_client({("sda", 7): self._sda()})
+        coord = _coordinator(products=("SDA",))
+        data = self.poll(coord)
+        self.assertEqual(data.points, [],
+                         "SDA fine mode was published as AOD points")
+        self.assertTrue(data.values.get("sda_fine"))
+        self.assertTrue(data.values.get("sda_coarse"))
+
+    def test_aod_plus_sda_points_come_from_aod(self):
+        self.swap_client({
+            ("data", 7): _data(),
+            ("sda", 7): self._sda(),
+            ("daily", 7): _data({"aod_daily": []}, with_points=False),
+        })
+        coord = _coordinator(products=("AOD", "SDA"))
+        data = self.poll(coord)
+        self.assertTrue(data.points)
+        self.assertTrue(all(p.wavelength == "AOD_500nm"
+                            for p in data.points))
+
+    def test_aod_failure_keeps_previous_aod_points(self):
+        client = self.swap_client({
+            ("data", 7): _data(),
+            ("sda", 7): self._sda(),
+            ("daily", 7): _data({"aod_daily": []}, with_points=False),
+        })
+        coord = _coordinator(products=("AOD", "SDA"))
+        coord.data = self.poll(coord)
+        client.results[("data", 7)] = parsers.AeronetError("connection reset")
+        second = self.poll(coord)
+        # The retained AOD series (0.1) is served, not the SDA fine point.
+        self.assertEqual([p.aod for p in second.points], [0.1])
+
+
 class WindowWideningTests(_ClientSwap):
     """v0.7.0 (review M2): the window width that produced data is reused.
 

@@ -551,6 +551,14 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
                      if not base.values.get(k)}
                 )
 
+            # v0.7.3 (review F3): only the AOD payload owns ``data.points``.
+            # A product-only payload (SDA/SSA/VOL) used to land its primary
+            # slot there, so the main aod sensor published SDA fine mode (or
+            # SSA/VOL) as AOD. Re-binding after retention also restores the
+            # previous AOD series when an AOD fetch failed but its slot was
+            # kept from the last poll.
+            base.points = base.values.get("aod") or []
+
             if errors:
                 _LOGGER.info("AERONET partial update for '%s': %s", site, "; ".join(errors))
             if payload_is_empty(base):

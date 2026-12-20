@@ -42,6 +42,7 @@ from .parsers import (
     channel_spectrum,
     daily_series,
     latest_point,
+    latest_timestamp,
     latest_value,
     last_24h_mean_with_window,
     last_days_series,
@@ -381,9 +382,7 @@ class AeronetSensor(CoordinatorEntity, SensorEntity):
             p = latest_value(data, VOL_SLOT, hours=26)
             return round(p.aod, 6) if p else None
         if key == "last_data":
-            if not data.points:
-                return None
-            return data.points[-1].time
+            return latest_timestamp(data)
         if key == "latitude":
             return data.meta.latitude if data.meta.latitude > -900 else None
         if key == "longitude":

@@ -141,6 +141,28 @@ class SensorStateTests(unittest.TestCase):
         ent = self._sensor_with_data("last_data")
         self.assertEqual(ent.native_value, _point(30).time)
 
+    def test_last_data_falls_back_to_product_series_without_aod(self):
+        # v0.7.3 (review F3): product-only payloads have no AOD points;
+        # last_data still reports the latest non-daily measurement.
+        now = dt.datetime.now(dt.timezone.utc)
+        data = parsers.AeronetData(
+            meta=parsers.SiteMeta(name="X", latitude=1, longitude=2,
+                                  elevation=3))
+        data.points = []
+        data.values = {
+            "aod_daily": [parsers.AodPoint(time=now, aod=0.1,
+                                           wavelength="AOD_500nm")],
+            "sda_fine": [parsers.AodPoint(
+                time=now - dt.timedelta(hours=1), aod=0.08,
+                wavelength="Fine_Mode_AOD_500nm[tau_f]")],
+        }
+        coord = types.SimpleNamespace(
+            data=data, last_update_success=True, site="X")
+        desc = next(d for d in sensor_mod.SENSORS if d.key == "last_data")
+        ent = sensor_mod.AeronetSensor(coord, FakeEntry(data={"site": "X"}),
+                                       desc)
+        self.assertEqual(ent.native_value, now - dt.timedelta(hours=1))
+
 
 class SdaSeriesAttributeTests(unittest.TestCase):
     """v0.7.3 (review F2): the SDA *_series_24h attributes must hold the

@@ -588,6 +588,25 @@ def latest_point(data: AeronetData) -> AodPoint | None:
     return data.points[-1] if data.points else None
 
 
+def latest_timestamp(data: AeronetData) -> dt.datetime | None:
+    """Latest measurement timestamp across a payload.
+
+    v0.7.3 (review F3): ``data.points`` only carries the AOD series. When
+    AOD is disabled the payload still has product series (SDA/SSA/VOL), so
+    fall back to the latest non-daily series point; the daily average row
+    is excluded because it is stamped 12:00 UTC regardless of measurement
+    time (it can be ahead of *now*).
+    """
+    if data.points:
+        return data.points[-1].time
+    times = [
+        series[-1].time
+        for slot, series in data.values.items()
+        if slot != AOD_DAILY_SLOT and series
+    ]
+    return max(times) if times else None
+
+
 def last_24h_mean_with_window(
     data: AeronetData, now: dt.datetime | None = None
 ) -> tuple[float | None, dict]:
