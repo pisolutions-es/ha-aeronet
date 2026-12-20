@@ -62,7 +62,6 @@ class AeronetSiteSelect(CoordinatorEntity, SelectEntity):
         self._data_coord = data_coord
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_site"
-        self._attr_current_option = data_coord.site
         # v0.6.0 (review m3): no _attr_name — the strings' `site` translation
         # key ("Station") must own the name; a literal here silently
         # shadowed it (and its es.json entry).
@@ -70,10 +69,11 @@ class AeronetSiteSelect(CoordinatorEntity, SelectEntity):
         # cancels the previous background fetch instead of stacking
         # duplicate request bursts.
         self._switch_task: asyncio.Task | None = None
-        # v0.7.0 (review L4): cache the deduped dropdown list per payload.
-        # dedupe_display_names() sorts and formats up to ~1675 stations and
-        # used to run on every property access (i.e. on every state write).
-        self._options_cache: tuple[object, list[str]] | None = None
+        # v0.7.0 (review L4): cache the deduped dropdown list per payload
+        # and current station (v0.7.3: the appended current option changes
+        # with the station, so it is part of the cache key).
+        self._options_cache: tuple[object, str, list[str]] | None = None
+        self._attr_current_option = self._display_option_for(data_coord.site)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -92,11 +92,12 @@ class AeronetSiteSelect(CoordinatorEntity, SelectEntity):
     @property
     def options(self) -> list[str]:
         sites = self.coordinator.data or []
-        cached = self._options_cache
-        if cached is not None and cached[0] is sites:
-            return list(cached[1])
-        names = dedupe_display_names(sites)
         current = normalize_site(self._data_coord.site)
+        cached = self._options_cache
+        if (cached is not None and cached[0] is sites
+                and cached[1] == current):
+            return list(cached[2])
+        names = dedupe_display_names(sites)
         # v0.6.0 (review m4): map the current station through the same
         # dedupe logic before appending. If the station appears among the
         # display names under a coordinate suffix (duplicate station name),
@@ -105,8 +106,25 @@ class AeronetSiteSelect(CoordinatorEntity, SelectEntity):
         if current and not any(
                 display_to_site_name(n) == current for n in names):
             names.append(current)
-        self._options_cache = (sites, names)
+        self._options_cache = (sites, current, names)
         return list(names)
+
+    def _display_option_for(self, site: str) -> str:
+        """Return the dropdown label that represents ``site``.
+
+        v0.7.3 (review F7): a duplicated station name is only listed with a
+        coordinate suffix, so the plain station name is not one of the
+        select's options. The entity state must be a label from ``options``
+        (the frontend and HA service validation rely on that); the stored
+        entry still keeps the plain station name.
+        """
+        current = normalize_site(site)
+        if not current:
+            return ""
+        for label in self.options:
+            if display_to_site_name(label) == current:
+                return label
+        return current
 
     def _refresh_device_name(self, site: str) -> None:
         """Push the new station name into HA's Device Registry.
@@ -134,7 +152,7 @@ class AeronetSiteSelect(CoordinatorEntity, SelectEntity):
         # site filter and return *all* stations), so recover the real station
         # name before persisting or requesting.
         option = display_to_site_name(option)
-        self._attr_current_option = option
+        self._attr_current_option = self._display_option_for(option)
         self.async_write_ha_state()
         # Persist so the choice survives restarts, then re-poll the new site.
         # v0.7.0 (review H5): the entry title follows the station too, so the

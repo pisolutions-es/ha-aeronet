@@ -41,6 +41,39 @@ class FakeDataCoord:
     def __init__(self, site="Old"):
         self.site = site
 
+    async def set_site(self, site):
+        self.site = site
+
+
+class _FakeTask:
+    def __init__(self, coro):
+        self.coro = coro
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+        self.coro.close()
+
+    def done(self):
+        return False
+
+
+class _FakeConfigEntries:
+    def async_update_entry(self, entry, *, data=None, title=None):
+        if data:
+            entry.data = {**entry.data, **data}
+
+
+class _FakeSelectHass:
+    def __init__(self):
+        self.config_entries = _FakeConfigEntries()
+        self.created_tasks = []
+
+    def async_create_task(self, coro):
+        task = _FakeTask(coro)
+        self.created_tasks.append(task)
+        return task
+
 
 def _point(minute: int, aod: float = 0.2) -> parsers.AodPoint:
     return parsers.AodPoint(
@@ -116,6 +149,42 @@ class SelectOptionsDedupeTests(unittest.TestCase):
                               elevation=0.0)]
         ent = self._entity(sites, coord_site="Madrid")
         self.assertEqual(ent.options.count("Madrid"), 1)
+
+    def test_current_option_is_one_of_the_options_for_duplicate_names(self):
+        # v0.7.3 (review F7): duplicate names are only listed with a
+        # coordinate suffix, so the state must be the matching display label.
+        sites = [
+            parsers.Site(name="Twin", longitude=1.0, latitude=2.0,
+                         elevation=0.0),
+            parsers.Site(name="Twin", longitude=3.0, latitude=4.0,
+                         elevation=0.0),
+        ]
+        ent = self._entity(sites, coord_site="Twin")
+        self.assertIn(ent._attr_current_option, ent.options)
+
+    def test_select_option_keeps_the_display_label_in_state(self):
+        sites = [
+            parsers.Site(name="Twin", longitude=1.0, latitude=2.0,
+                         elevation=0.0),
+            parsers.Site(name="Twin", longitude=3.0, latitude=4.0,
+                         elevation=0.0),
+        ]
+        ent = self._entity(sites, coord_site="Madrid")
+        ent.hass = _FakeSelectHass()
+        asyncio.run(ent.async_select_option("Twin (2.00,1.00)"))
+        self.assertEqual(ent._attr_current_option, "Twin (2.00,1.00)")
+        self.assertIn(ent._attr_current_option, ent.options)
+        self.assertEqual(ent._entry.data["site"], "Twin")
+        for task in ent.hass.created_tasks:
+            task.coro.close()
+
+    def test_options_cache_invalidates_when_current_station_changes(self):
+        sites = [parsers.Site(name="Madrid", longitude=1.0, latitude=2.0,
+                              elevation=0.0)]
+        ent = self._entity(sites, coord_site="Madrid")
+        self.assertIn("Madrid", ent.options)
+        ent._data_coord.site = "Barajas"
+        self.assertIn("Barajas", ent.options)
 
 
 class SensorStateTests(unittest.TestCase):
