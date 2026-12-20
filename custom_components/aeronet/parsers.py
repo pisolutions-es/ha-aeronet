@@ -417,15 +417,11 @@ def parse_data_csv(
         col = _pick(idx, candidates)
         if col is not None:
             resolved[slot] = col
-    if not resolved:
-        raise AeronetEmptyError(
-            "none of the requested columns in response: "
-            + ", ".join(sorted(c for cs in column_sets.values() for c in cs))
-        )
-    primary_slot = next(
-        (s for s in column_sets if s in resolved and s == "aod"),
-        next(s for s in column_sets if s in resolved),
-    )
+    primary_slot = "aod" if "aod" in column_sets else next(iter(column_sets))
+    if primary_slot not in resolved:
+        # Prefer any requested slot that did resolve (e.g. SDA coarse only).
+        primary_slot = next(
+            (s for s in column_sets if s in resolved), primary_slot)
 
     # v0.4.0: keep every wavelength column of the requested families as its
     # own channel series alongside the preferred-column main slot.
@@ -441,12 +437,41 @@ def parse_data_csv(
             slot = channel_id(family, int(m.group(1)))
             if slot not in resolved:
                 resolved[slot] = col_idx
+
+    # v0.7.3 (review F5): a station whose header carries only non-preferred
+    # wavelengths (no AOD_500/551/555/560nm) still reports usable channels.
+    # Promote the first discovered channel of the primary family instead of
+    # rejecting the whole payload.
+    if primary_slot not in resolved:
+        family = next(
+            (fam for fam, main in CHANNEL_FAMILY_MAIN_SLOT.items()
+             if main == primary_slot), None)
+        pattern = CHANNEL_FAMILY_COLUMNS.get(family) if family else None
+        promoted_col = None
+        if pattern is not None:
+            for col_idx, col_name in enumerate(header):
+                if pattern.match(col_name):
+                    promoted_col = col_idx
+                    break
+        if promoted_col is None:
+            raise AeronetEmptyError(
+                "none of the requested columns in response: "
+                + ", ".join(sorted(c for cs in column_sets.values()
+                                   for c in cs))
+            )
+        resolved[primary_slot] = promoted_col
+
+    # Record which channel the main sensor reads (so channel entities skip
+    # the duplicate); computed after any channel-only promotion.
+    for family in channel_families:
         main_slot = CHANNEL_FAMILY_MAIN_SLOT.get(family)
         main_col = resolved.get(main_slot) if main_slot else None
-        if main_col is not None:
-            mm = pattern.match(header[main_col])
-            if mm:
-                main_channels[family] = channel_id(family, int(mm.group(1)))
+        if main_col is None:
+            continue
+        pattern = CHANNEL_FAMILY_COLUMNS.get(family)
+        mm = pattern.match(header[main_col]) if pattern else None
+        if mm:
+            main_channels[family] = channel_id(family, int(mm.group(1)))
     # v0.7.0 (review C2): the preferred column of the primary slot can be
     # present in the header while every one of its rows is -999 (stations
     # without that filter — e.g. no 500 nm channel). Parse the remaining
@@ -537,19 +562,31 @@ def parse_data_csv(
     # v0.7.0 (review C2): if the preferred column carried no data at all,
     # promote the first candidate column that did, and record it as the
     # main channel of its family so no duplicate channel entity is created.
+    # v0.7.3 (review F5): channel columns of the primary family are also
+    # candidates, so a channel-only header still gets a main series.
     if not series[primary_slot]:
-        for alt, col in alt_columns.items():
-            if not series[alt]:
+        family = next(
+            (fam for fam, main in CHANNEL_FAMILY_MAIN_SLOT.items()
+             if main == primary_slot), None)
+        fallback: list[tuple[str, int]] = list(alt_columns.items())
+        if family is not None:
+            for slot, col in resolved.items():
+                if (slot != primary_slot
+                        and slot.startswith(f"{family}_")
+                        and col != resolved.get(primary_slot)):
+                    fallback.append((slot, col))
+        for slot_key, col in fallback:
+            if not series.get(slot_key):
                 continue
-            series[primary_slot] = series[alt]
+            series[primary_slot] = series[slot_key]
             chosen = header[col]
-            for family, main_slot in CHANNEL_FAMILY_MAIN_SLOT.items():
+            for fam, main_slot in CHANNEL_FAMILY_MAIN_SLOT.items():
                 if main_slot != primary_slot:
                     continue
-                pattern = CHANNEL_FAMILY_COLUMNS.get(family)
+                pattern = CHANNEL_FAMILY_COLUMNS.get(fam)
                 mm = pattern.match(chosen) if pattern else None
                 if mm:
-                    main_channels[family] = channel_id(family, int(mm.group(1)))
+                    main_channels[fam] = channel_id(fam, int(mm.group(1)))
             break
     for alt in alt_columns:
         series.pop(alt, None)

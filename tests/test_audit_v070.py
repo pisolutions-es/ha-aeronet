@@ -362,6 +362,72 @@ class PrimaryColumnFallbackTests(unittest.TestCase):
         # the main_channel marker is what stops a duplicate channel entity.
         self.assertIn("aod_551nm", data.values)
 
+    def test_channel_only_header_promotes_first_discovered_wavelength(self):
+        # v0.7.3 (review F5): a header with no AOD_500/551/555/560 column
+        # but other AOD_*nm channels must parse, not raise.
+        body = (
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),"
+            "AOD_340nm,AOD_440nm\n"
+            "Site,16:09:2026,08:25:04,0.11,0.30\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Site",
+            column_sets={"aod": parsers.AOD_COLUMNS},
+            channel_families=("aod",),
+        )
+        self.assertEqual([p.aod for p in data.points], [0.11])
+        self.assertEqual(data.points[0].wavelength, "AOD_340nm")
+        self.assertEqual(data.meta.extras.get("main_channel_aod"),
+                         "aod_340nm")
+        self.assertIn("aod_440nm", data.values)
+
+    def test_channel_only_header_skips_an_empty_first_channel(self):
+        body = (
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),"
+            "AOD_340nm,AOD_440nm\n"
+            "Site,16:09:2026,08:25:04,-999.0,0.30\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Site",
+            column_sets={"aod": parsers.AOD_COLUMNS},
+            channel_families=("aod",),
+        )
+        self.assertEqual([p.aod for p in data.points], [0.30])
+        self.assertEqual(data.points[0].wavelength, "AOD_440nm")
+        self.assertEqual(data.meta.extras.get("main_channel_aod"),
+                         "aod_440nm")
+
+    def test_header_without_any_aod_column_still_raises(self):
+        body = (
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),Foo\n"
+            "Site,16:09:2026,08:25:04,0.30\n"
+        )
+        with self.assertRaises(parsers.AeronetEmptyError):
+            parsers.parse_data_csv(
+                body, expected_site="Site",
+                column_sets={"aod": parsers.AOD_COLUMNS},
+                channel_families=("aod",),
+            )
+
+    def test_sda_payload_with_only_the_coarse_column_still_parses(self):
+        # Guard for the primary-slot selection touched by F5: a requested
+        # slot that resolved must still be chosen when the first one did not.
+        body = (
+            "AERONET_Site,Date_(dd:mm:yyyy),Time_(hh:mm:ss),"
+            "Coarse_Mode_AOD_500nm[tau_c]\n"
+            "Site,16:09:2026,08:25:04,0.12\n"
+        )
+        data = parsers.parse_data_csv(
+            body, expected_site="Site",
+            column_sets={
+                parsers.SDA_FINE_SLOT: parsers.SDA_FINE_COLUMNS,
+                parsers.SDA_COARSE_SLOT: parsers.SDA_COARSE_COLUMNS,
+            },
+        )
+        self.assertEqual([p.aod for p in data.points], [0.12])
+        self.assertEqual(data.points[0].wavelength,
+                         "Coarse_Mode_AOD_500nm[tau_c]")
+
     def test_preferred_column_wins_when_it_has_data(self):
         body = _csv([
             ["Site", "16:09:2026", "08:25:04", 259, 259.35,
