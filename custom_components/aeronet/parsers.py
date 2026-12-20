@@ -10,6 +10,7 @@ import datetime as dt
 import io
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,14 +114,13 @@ SDA_FRACTION_COLUMNS = ("FineModeFraction_500nm[eta]", "FineModeFraction_500nm")
 # Coincident_AOD440nm, *_Input_AOD, Scattering_Angle_Bin_*[440nm]) never
 # become channels. VOL is deliberately absent: its columns (VolC-T/F/C,
 # REff-T) are size-retrieval components, not wavelengths.
-import re as _ch_re  # noqa: E402  (module already imports stdlib at top)
 
-_CHANNEL_ID_RE = _ch_re.compile(r"^(aod|ssa)_(\d+)nm$")
+_CHANNEL_ID_RE = re.compile(r"^(aod|ssa)_(\d+)nm$")
 
 # family -> (column regex, main-slot name whose column is the "main channel")
 CHANNEL_FAMILY_COLUMNS = {
-    "aod": _ch_re.compile(r"^AOD_(\d+)nm$"),
-    "ssa": _ch_re.compile(r"^Single_Scattering_Albedo\[(\d+)nm\]$"),
+    "aod": re.compile(r"^AOD_(\d+)nm$"),
+    "ssa": re.compile(r"^Single_Scattering_Albedo\[(\d+)nm\]$"),
 }
 CHANNEL_FAMILY_MAIN_SLOT = {"aod": "aod", "ssa": SSA_SLOT}
 
@@ -253,9 +253,7 @@ def _canonical_site(site: str) -> str:
 
 # Suffix pattern for disambiguating genuinely duplicated station names in
 # the dropdown (see dedupe_display_names).
-import re as _re
-
-_DISPLAY_SUFFIX_RE = _re.compile(r" \(-?\d+\.\d{2}, ?-?\d+\.\d{2}\)$")
+_DISPLAY_SUFFIX_RE = re.compile(r" \(-?\d+\.\d{2}, ?-?\d+\.\d{2}\)$")
 
 
 def dedupe_display_names(sites) -> list[str]:

@@ -114,7 +114,6 @@ _LOGGER = logging.getLogger(__name__)
 # configured source URL so entries using different lists coexist. Freshness
 # per key is tracked from the disk payload's saved_at date.
 _sites_cache: dict[str, list[Any]] = {}
-_sites_saved_at: dict[str, str] = {}
 _sites_coordinators: dict[str, "SiteListCoordinator"] = {}
 # v0.5.0: refcount of live config entries holding each shared site
 # coordinator. Without it the module dict kept coordinators (and their
@@ -159,7 +158,6 @@ class SiteListCoordinator(DataUpdateCoordinator):
             return
         if self._url not in _sites_cache:
             _sites_cache[self._url] = sites
-            _sites_saved_at[self._url] = payload.get("saved_at", "")
             self.data = sites
         if is_stale(payload, dt.datetime.now(dt.timezone.utc)):
             _LOGGER.info(
@@ -180,7 +178,6 @@ class SiteListCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Could not load AERONET site list: {err}") from err
         _sites_cache[self._url] = sites
         payload = sites_to_payload(sites, dt.datetime.now(dt.timezone.utc))
-        _sites_saved_at[self._url] = payload["saved_at"]
         try:
             await self._store().async_save(payload)
         except Exception:  # pragma: no cover - disk problems must not fail HA

@@ -77,7 +77,6 @@ class PayloadIsEmptyTests(unittest.TestCase):
 class SiteListStorageTests(unittest.TestCase):
     def setUp(self):
         coordinators._sites_cache.clear()
-        coordinators._sites_saved_at.clear()
         coordinators._sites_coordinators.clear()
         Store.data.clear()
 
@@ -218,7 +217,6 @@ class SiteListLifecycleTests(unittest.TestCase):
 
     def setUp(self):
         coordinators._sites_cache.clear()
-        coordinators._sites_saved_at.clear()
         coordinators._sites_coordinators.clear()
         coordinators._sites_refs.clear()
         Store.data.clear()
