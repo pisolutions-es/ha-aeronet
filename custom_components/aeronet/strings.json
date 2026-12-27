@@ -93,6 +93,11 @@
       "site": {
         "name": "Station"
       }
+    },
+    "button": {
+      "refresh": {
+        "name": "Refresh data"
+      }
     }
   }
 }

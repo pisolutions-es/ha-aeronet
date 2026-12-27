@@ -388,7 +388,8 @@ class GhostCoordinatorTests(unittest.TestCase):
         self.assertIsNotNone(coord.data)
         self.assertEqual(hass.config_entries.forwarded,
                          [(entry.entry_id, [Platform.SENSOR,
-                                            Platform.SELECT])])
+                                            Platform.SELECT,
+                                            Platform.BUTTON])])
         # The per-entry store is registered for the platforms/listener.
         store = hass.data[const.DOMAIN][entry.entry_id]
         self.assertIs(store["data"], coord)

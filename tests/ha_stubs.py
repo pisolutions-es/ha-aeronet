@@ -259,6 +259,38 @@ def install() -> None:
         sensor_c.SensorEntity = SensorEntity
         sensor_c.SensorEntityDescription = _Desc
 
+    button_c = _mod("homeassistant.components.button")
+    if not hasattr(button_c, "ButtonEntity"):
+        class _ButtonDesc:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        class ButtonEntity:
+            entity_description = None
+
+            def async_write_ha_state(self):
+                pass
+
+        button_c.ButtonEntity = ButtonEntity
+        button_c.ButtonEntityDescription = _ButtonDesc
+
+    diag_c = _mod("homeassistant.components.diagnostics")
+    if not hasattr(diag_c, "async_redact_data"):
+        def async_redact_data(data, to_redact):
+            if not isinstance(data, dict):
+                return data
+            out = {}
+            for k, v in data.items():
+                if k in to_redact and v:
+                    out[k] = "**REDACTED**"
+                elif isinstance(v, dict):
+                    out[k] = async_redact_data(v, to_redact)
+                else:
+                    out[k] = v
+            return out
+
+        diag_c.async_redact_data = async_redact_data
+
     select_c = _mod("homeassistant.components.select")
     if not hasattr(select_c, "SelectEntity"):
         class SelectEntity:

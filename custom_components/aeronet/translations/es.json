@@ -93,6 +93,11 @@
       "site": {
         "name": "Estación"
       }
+    },
+    "button": {
+      "refresh": {
+        "name": "Actualizar datos"
+      }
     }
   }
 }

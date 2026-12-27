@@ -138,6 +138,7 @@ class SiteListCoordinator(DataUpdateCoordinator):
                  *, url: str = SITE_LIST_URL) -> None:
         self._url = url
         self._client = AeronetClient(session)
+        self.cache_saved_at: str | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -153,6 +154,8 @@ class SiteListCoordinator(DataUpdateCoordinator):
     async def async_load_storage(self) -> None:
         """Hydrate the cache from disk (call during setup, before refreshing)."""
         payload = await self._store().async_load()
+        if isinstance(payload, dict):
+            self.cache_saved_at = payload.get("saved_at")
         sites = sites_from_payload(payload, Site) if payload else None
         if not sites:
             return
@@ -178,6 +181,7 @@ class SiteListCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Could not load AERONET site list: {err}") from err
         _sites_cache[self._url] = sites
         payload = sites_to_payload(sites, dt.datetime.now(dt.timezone.utc))
+        self.cache_saved_at = payload.get("saved_at")
         try:
             await self._store().async_save(payload)
         except Exception:  # pragma: no cover - disk problems must not fail HA
@@ -280,6 +284,10 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
         self._timeout_total = timeout_total
         self._timeout_connect = timeout_connect
         self._max_retries = max_retries
+        self.active_window_days: int = DATA_WINDOW_DAYS
+        self.last_success_time: dt.datetime | None = None
+        self.last_error: str | None = None
+        self.last_error_time: dt.datetime | None = None
         self.site = site.strip()
         super().__init__(
             hass,
@@ -348,6 +356,8 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
         if not hasattr(self, '_consecutive_failures'):
             return None  # coordinator was not fully initialized (test mocking)
         self._consecutive_failures += 1
+        self.last_error = str(err)[:300]
+        self.last_error_time = dt.datetime.now(dt.timezone.utc)
         failures = self._consecutive_failures
         if failures == 1:
             _LOGGER.warning(
@@ -365,6 +375,8 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
         return self._backoff_delay()
 
     def _note_success(self) -> None:
+        self.last_success_time = dt.datetime.now(dt.timezone.utc)
+        self.last_error = None
         if not hasattr(self, '_consecutive_failures') or not self._consecutive_failures:
             return
         failures = self._consecutive_failures
@@ -564,6 +576,7 @@ class AeronetDataCoordinator(DataUpdateCoordinator):
                     % (site, DATA_WINDOW_WIDE_DAYS)
                 )
             
+            self.active_window_days = days_used
             self._note_success()
             return base
         

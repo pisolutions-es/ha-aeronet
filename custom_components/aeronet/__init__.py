@@ -35,7 +35,7 @@ from .coordinators import (
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.SELECT]
+PLATFORMS = [Platform.SENSOR, Platform.SELECT, Platform.BUTTON]
 
 # v0.5.1 (C1): entries currently holding the shared site-list coordinator,
 # keyed by entry_id. Kept outside hass.data so the "release exactly once"
