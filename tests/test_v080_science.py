@@ -193,6 +193,53 @@ class ScientificParsingTests(unittest.TestCase):
         self.assertTrue(data.values[parsers.PWV_SLOT])
         self.assertTrue(data.values[parsers.ANGSTROM_SLOT])
 
+    def test_channel_only_aod_header_with_pwv_does_not_hijack_primary_slot(self):
+        """Regression for F5 + v0.8.0: stations with AOD_440nm/870nm only (no
+        500/551/555/560nm) plus Precipitable_Water(cm) must promote an AOD
+        channel as primary, never PWV."""
+        csv_body = "\n".join([
+            "AERONET Version 3",
+            "AERONET_Site,Date(dd:mm:yyyy),Time(hh:mm:ss),AOD_440nm,AOD_870nm,Precipitable_Water(cm),440-870_Angstrom_Exponent,Site_Latitude(Degrees),Site_Longitude(Degrees),Site_Elevation(m)",
+            "Valladolid,26:12:2026,10:00:00,0.12,0.05,1.85,1.28,41.66,-4.71,705",
+        ])
+        data = parsers.parse_data_csv(
+            csv_body,
+            expected_site="Valladolid",
+            column_sets={
+                "aod": parsers.AOD_COLUMNS,
+                parsers.PWV_SLOT: parsers.PWV_COLUMNS,
+                parsers.ANGSTROM_SLOT: parsers.ANGSTROM_COLUMNS,
+            },
+            channel_families=("aod",),
+        )
+        self.assertIn("aod", data.values)
+        self.assertEqual(data.points[-1].wavelength, "AOD_440nm")
+        self.assertAlmostEqual(data.points[-1].aod, 0.12, places=4)
+        self.assertEqual(data.meta.extras.get("main_channel_aod"), "aod_440nm")
+        self.assertAlmostEqual(data.values[parsers.PWV_SLOT][-1].aod, 1.85, places=3)
+
+    def test_classify_aerosol_ignores_stale_sda_fine_mode_fraction(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        old = now - dt.timedelta(days=10)
+        meta = parsers.SiteMeta(
+            "Valladolid",
+            41.66,
+            -4.71,
+            705.0,
+            extras={"fine_mode_fraction": {old.isoformat(): 0.91}},
+        )
+        data = parsers.AeronetData(
+            meta=meta,
+            points=[parsers.AodPoint(now, 0.25, "AOD_500nm")],
+            values={
+                "aod": [parsers.AodPoint(now, 0.25, "AOD_500nm")],
+                parsers.ANGSTROM_SLOT: [parsers.AodPoint(now, 0.4, "440-870_Angstrom_Exponent")],
+                parsers.SDA_FINE_SLOT: [parsers.AodPoint(old, 0.2, "Fine_Mode_AOD_500nm[tau_f]")],
+            },
+        )
+        info = parsers.classify_aerosol(data)
+        self.assertIsNone(info["fine_mode_fraction"])
+
 
 if __name__ == "__main__":
     unittest.main()

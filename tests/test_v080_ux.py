@@ -81,12 +81,21 @@ class RefreshButtonTests(unittest.TestCase):
         asyncio.run(btn.async_press())
         self.assertEqual(coord.refresh_calls, 1)
 
+        # Button must remain available during outages/backoff.
+        coord.last_update_success = False
+        self.assertTrue(btn.available)
+
 
 class DiagnosticsTests(unittest.TestCase):
     def test_diagnostics_redacts_email_and_exposes_coordinator_health(self):
         from custom_components.aeronet import diagnostics as diag_mod
 
         coord = _FakeCoord()
+        coord._email = "private-user@example.com"
+        coord.last_error = (
+            "Proxy echoed User-Agent contact private-user@example.com "
+            "and fallback other.contact@corp.org"
+        )
         sites = _FakeSitesCoord()
         secret_email = "private-user@example.com"
         entry = types.SimpleNamespace(
@@ -110,6 +119,8 @@ class DiagnosticsTests(unittest.TestCase):
         )
         serialized = json.dumps(payload)
         self.assertNotIn(secret_email, serialized)
+        self.assertNotIn("other.contact@corp.org", serialized)
+        self.assertIn("**REDACTED**", payload["coordinator"]["last_error"])
         self.assertEqual(payload["entry"]["data"][const.CONF_EMAIL], "**REDACTED**")
         self.assertEqual(payload["entry"]["options"][const.CONF_EMAIL], "**REDACTED**")
         self.assertEqual(payload["coordinator"]["site"], "Valladolid")

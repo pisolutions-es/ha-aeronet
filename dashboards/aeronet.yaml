@@ -336,3 +336,43 @@ views:
               # Optional: HACS-only update entity.
               - entity: update.nasa_aeronet_update
                 name: Actualización (HACS)
+
+      # --------------------------------- 5. Optional: SDA / SSA / VOL products
+      # Ready-to-use section when SDA, SSA and/or VOL are enabled in
+      # Settings -> Devices & services -> NASA AERONET -> Configure.
+      # Uncomment the block below once those products are active:
+      #
+      # - type: grid
+      #   cards:
+      #     - type: heading
+      #       heading: Productos avanzados (SDA · SSA · VOL)
+      #       heading_style: title
+      #       icon: mdi:molecule
+      #     - type: tile
+      #       entity: sensor.aeronet_valladolid_sda_profundidad_optica_de_aerosol_modo_fino
+      #       name: SDA Modo fino (500 nm)
+      #       color: cyan
+      #     - type: tile
+      #       entity: sensor.aeronet_valladolid_sda_profundidad_optica_de_aerosol_modo_grueso
+      #       name: SDA Modo grueso (500 nm)
+      #       color: orange
+      #     - type: tile
+      #       entity: sensor.aeronet_valladolid_albedo_de_dispersion_simple
+      #       name: SSA (440 nm)
+      #       color: indigo
+      #     - type: tile
+      #       entity: sensor.aeronet_valladolid_concentracion_volumetrica_total
+      #       name: Volumen total (VolC-T)
+      #       color: teal
+      #     - type: statistics-graph
+      #       title: SDA Fino vs Grueso · 7 días
+      #       chart_type: line
+      #       period: hour
+      #       days_to_show: 7
+      #       stat_types:
+      #         - mean
+      #       entities:
+      #         - entity: sensor.aeronet_valladolid_sda_profundidad_optica_de_aerosol_modo_fino
+      #           name: Modo fino
+      #         - entity: sensor.aeronet_valladolid_sda_profundidad_optica_de_aerosol_modo_grueso
+      #           name: Modo grueso

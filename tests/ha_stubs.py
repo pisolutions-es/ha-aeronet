@@ -222,6 +222,10 @@ def install() -> None:
             def __init__(self, coordinator=None):
                 self.coordinator = coordinator
 
+            @property
+            def available(self) -> bool:
+                return bool(getattr(self.coordinator, "last_update_success", True))
+
             def async_write_ha_state(self):
                 pass
         upd.CoordinatorEntity = CoordinatorEntity

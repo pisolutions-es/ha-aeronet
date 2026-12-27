@@ -232,7 +232,7 @@ Two suites, deliberately separated:
 
 ```
 # 1. Fast, stdlib-only suite against a hand-written HA stub
-python3 -m unittest discover -s tests        # 267 tests
+python3 -m unittest discover -s tests        # 269 tests
 
 # 2. Real Home Assistant 2026.10.4 (Python 3.14 venv, uv)
 .venv-ha/bin/python -m pytest tests_ha       # 22 tests
@@ -240,7 +240,7 @@ python3 -m unittest discover -s tests        # 267 tests
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs the stdlib suite, syntax/JSON checks, `hacs/action`, and `hassfest` on every push and pull request.
 
-`tests/` (257 tests) covers real fixtures (active v3921 station list,
+`tests/` (269 tests) covers real fixtures (active v3921 station list,
 Valladolid data across all products and all wavelength channels
 340–1640 nm, CSV parsing, URL generation incl. the widened 30-day window,
 HTTP retry/`Retry-After` behaviour and the permanent-4xx fast path,

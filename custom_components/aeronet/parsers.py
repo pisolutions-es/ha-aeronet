@@ -268,9 +268,9 @@ def classify_aerosol(data: "AeronetData") -> dict[str, float | bool | str | None
 
     fmf = None
     fmf_map = data.meta.extras.get("fine_mode_fraction") or {}
-    sda_fine = data.values.get(SDA_FINE_SLOT) or []
-    if sda_fine and fmf_map:
-        fmf = fmf_map.get(sda_fine[-1].time.isoformat())
+    sda_fine_pt = latest_value(data, SDA_FINE_SLOT, hours=24)
+    if sda_fine_pt is not None and fmf_map:
+        fmf = fmf_map.get(sda_fine_pt.time.isoformat())
 
     if aod is None:
         return {
@@ -514,10 +514,6 @@ def parse_data_csv(
         if col is not None:
             resolved[slot] = col
     primary_slot = "aod" if "aod" in column_sets else next(iter(column_sets))
-    if primary_slot not in resolved:
-        # Prefer any requested slot that did resolve (e.g. SDA coarse only).
-        primary_slot = next(
-            (s for s in column_sets if s in resolved), primary_slot)
 
     # v0.4.0: keep every wavelength column of the requested families as its
     # own channel series alongside the preferred-column main slot.
@@ -534,10 +530,9 @@ def parse_data_csv(
             if slot not in resolved:
                 resolved[slot] = col_idx
 
-    # v0.7.3 (review F5): a station whose header carries only non-preferred
-    # wavelengths (no AOD_500/551/555/560nm) still reports usable channels.
-    # Promote the first discovered channel of the primary family instead of
-    # rejecting the whole payload.
+    # v0.7.3 (review F5) / v0.8.0: promote the first discovered channel of the
+    # primary family BEFORE considering another requested slot as primary, so
+    # auxiliary slots (PWV, Ångström) never hijack "aod" on channel-only sites.
     if primary_slot not in resolved:
         family = next(
             (fam for fam, main in CHANNEL_FAMILY_MAIN_SLOT.items()
@@ -549,13 +544,25 @@ def parse_data_csv(
                 if pattern.match(col_name):
                     promoted_col = col_idx
                     break
-        if promoted_col is None:
-            raise AeronetEmptyError(
-                "none of the requested columns in response: "
-                + ", ".join(sorted(c for cs in column_sets.values()
-                                   for c in cs))
+        if promoted_col is not None:
+            resolved[primary_slot] = promoted_col
+        else:
+            # Prefer another non-auxiliary requested slot (e.g. SDA coarse only).
+            alt_primary = next(
+                (
+                    s for s in column_sets
+                    if s in resolved and s not in (PWV_SLOT, ANGSTROM_SLOT)
+                ),
+                None,
             )
-        resolved[primary_slot] = promoted_col
+            if alt_primary is not None:
+                primary_slot = alt_primary
+            else:
+                raise AeronetEmptyError(
+                    "none of the requested columns in response: "
+                    + ", ".join(sorted(c for cs in column_sets.values()
+                                       for c in cs))
+                )
 
     # Record which channel the main sensor reads (so channel entities skip
     # the duplicate); computed after any channel-only promotion.

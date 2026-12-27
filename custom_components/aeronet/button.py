@@ -52,6 +52,11 @@ class AeronetRefreshButton(CoordinatorEntity, ButtonEntity):
         return self._attr_unique_id
 
     @property
+    def available(self) -> bool:
+        """Keep the manual refresh button pressable even during outages/backoff."""
+        return True
+
+    @property
     def device_info(self) -> DeviceInfo:
         return DeviceInfo(
             entry_type=DeviceEntryType.SERVICE,
