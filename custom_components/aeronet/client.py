@@ -9,10 +9,14 @@ import random
 import aiohttp
 
 from .parsers import (
+    ANGSTROM_COLUMNS,
+    ANGSTROM_SLOT,
     AOD_COLUMNS,
     AOD_DAILY_SLOT,
     AeronetError,
     AeronetData,
+    PWV_COLUMNS,
+    PWV_SLOT,
     SDA_COARSE_COLUMNS,
     SDA_COARSE_SLOT,
     SDA_FINE_COLUMNS,
@@ -247,12 +251,16 @@ class AeronetClient:
     async def fetch_data(
         self, site: str, now: dt.datetime, *, days: int = DATA_WINDOW_DAYS
     ) -> AeronetData:
-        """AOD all-points (AVG=10) for the window."""
+        """AOD all-points (AVG=10) for the window (incl. PWV and α440-870)."""
         return await self._fetch_csv(
             build_data_url(site, now, level=self._level, email=self._email,
                            days=days),
             site,
-            {"aod": AOD_COLUMNS},
+            {
+                "aod": AOD_COLUMNS,
+                PWV_SLOT: PWV_COLUMNS,
+                ANGSTROM_SLOT: ANGSTROM_COLUMNS,
+            },
             channel_families=("aod",),
         )
 

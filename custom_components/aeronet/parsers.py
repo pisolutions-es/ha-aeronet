@@ -84,12 +84,19 @@ class AeronetData:
 # inversion service (Single_Scattering_Albedo[<nm>], typically 440/675/870/1020);
 # VOL total volume concentration is VolC-T [µm³/cm³].
 AOD_DAILY_SLOT = "aod_daily"
+PWV_SLOT = "precipitable_water"
+ANGSTROM_SLOT = "angstrom_440_870"
 SDA_FINE_SLOT = "sda_fine"
 SDA_COARSE_SLOT = "sda_coarse"
 SSA_SLOT = "ssa"
 VOL_SLOT = "vol"
 
 AOD_COLUMNS = AOD_WAVELENGTHS
+PWV_COLUMNS = ("Precipitable_Water(cm)",)
+ANGSTROM_COLUMNS = ("440-870_Angstrom_Exponent",)
+# Slots where small negative values are physically valid (e.g. coarse dust
+# or sea-salt Ångström exponent); AERONET's no-data sentinel is -999.0.
+SIGNED_SLOTS = frozenset({ANGSTROM_SLOT})
 SDA_FINE_COLUMNS = ("Fine_Mode_AOD_500nm[tau_f]", "Fine_Mode_AOD_500nm")
 SDA_COARSE_COLUMNS = ("Coarse_Mode_AOD_500nm[tau_c]", "Coarse_Mode_AOD_500nm")
 # Preferred SSA wavelength is 440 nm (documented in README and the
@@ -221,6 +228,91 @@ def angstrom_440_870(data: "AeronetData") -> float | None:
     if a440 <= 0 or a870 <= 0:
         return None
     return round(-math.log(a440 / a870) / math.log(440.0 / 870.0), 3)
+
+
+def angstrom_440_870_value(data: "AeronetData") -> tuple[float | None, str | None]:
+    """Latest α(440–870) preferring AERONET's CSV regression column.
+
+    Falls back to the two-wavelength calculation from 440/870 nm channels when
+    the CSV column is absent. Returns ``(value, source)`` where *source* is
+    ``"csv_regression"``, ``"two_wavelength"``, or ``None``.
+    """
+    csv_series = data.values.get(ANGSTROM_SLOT) or []
+    if csv_series:
+        return round(csv_series[-1].aod, 3), "csv_regression"
+    derived = angstrom_440_870(data)
+    if derived is not None:
+        return derived, "two_wavelength"
+    return None, None
+
+
+AEROSOL_REGIMES = ("clean", "dust", "mixed", "urban_smoke", "elevated")
+
+
+def classify_aerosol(data: "AeronetData") -> dict[str, float | bool | str | None]:
+    """Classify the current atmospheric aerosol regime from AOD and α(440–870).
+
+    Follows standard AERONET AOD₅₀₀ vs α₄₄₀₋₈₇₀ climatology:
+    - ``clean``: AOD < 0.10 (background atmosphere)
+    - ``dust``: AOD >= 0.10 and α < 0.75 (coarse mineral dust / calima)
+    - ``urban_smoke``: AOD >= 0.10 and α > 1.30 (fine-mode urban/biomass smoke)
+    - ``mixed``: AOD >= 0.10 and 0.75 <= α <= 1.30
+    - ``elevated``: AOD >= 0.10 when α is unavailable
+
+    ``dust_alert`` flags significant coarse-dust intrusions (AOD >= 0.20 and
+    α < 0.75).
+    """
+    pt = latest_point(data)
+    aod = pt.aod if pt is not None else None
+    ang, _ = angstrom_440_870_value(data)
+
+    fmf = None
+    fmf_map = data.meta.extras.get("fine_mode_fraction") or {}
+    sda_fine = data.values.get(SDA_FINE_SLOT) or []
+    if sda_fine and fmf_map:
+        fmf = fmf_map.get(sda_fine[-1].time.isoformat())
+
+    if aod is None:
+        return {
+            "regime": None,
+            "aod_500": None,
+            "angstrom_440_870": ang,
+            "air_clarity": None,
+            "dust_alert": False,
+            "fine_mode_fraction": fmf,
+        }
+
+    if aod < 0.05:
+        clarity = "very_clear"
+    elif aod < 0.15:
+        clarity = "clear"
+    elif aod < 0.30:
+        clarity = "moderate"
+    elif aod < 0.50:
+        clarity = "hazy"
+    else:
+        clarity = "very_hazy"
+
+    if aod < 0.10:
+        regime = "clean"
+    elif ang is None:
+        regime = "elevated"
+    elif ang < 0.75:
+        regime = "dust"
+    elif ang > 1.30:
+        regime = "urban_smoke"
+    else:
+        regime = "mixed"
+
+    dust_alert = bool(ang is not None and aod >= 0.20 and ang < 0.75)
+    return {
+        "regime": regime,
+        "aod_500": round(aod, 4),
+        "angstrom_440_870": ang,
+        "air_clarity": clarity,
+        "dust_alert": dust_alert,
+        "fine_mode_fraction": fmf,
+    }
 
 
 def is_help_html(body: str) -> bool:
@@ -527,8 +619,13 @@ def parse_data_csv(
                 val = float(row[col])
             except (ValueError, IndexError):
                 continue
-            if not math.isfinite(val) or val < 0:
-                continue  # NaN/inf, -999 no-data (and noisy negatives)
+            if not math.isfinite(val):
+                continue
+            if slot in SIGNED_SLOTS:
+                if val <= -900.0:
+                    continue  # -999 no-data sentinel; small negatives are valid
+            elif val < 0:
+                continue  # -999 no-data (and noisy negatives)
             series[slot].append(
                 AodPoint(time=when, aod=val, wavelength=header[col])
             )
