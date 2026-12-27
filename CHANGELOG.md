@@ -3,6 +3,19 @@
 All notable changes to this project are documented here.
 Releases before v0.5.0 are described in the [GitHub releases](https://github.com/pisolutions-es/ha-aeronet/releases).
 
+## [0.8.0] - 2026-12-27
+
+### Added
+
+- **Dedicated scientific sensors (0 extra HTTP requests):** parsed directly from the existing AOD CSV:
+  - `angstrom_440_870`: Ångström exponent α(440–870 nm) with `state_class: measurement`, long-term statistics, and `recent_points_24h` (prefers AERONET's `440-870_Angstrom_Exponent` regression column, allowing small negative coarse-dust values down to `-900`, with two-wavelength fallback).
+  - `precipitable_water`: atmospheric precipitable water vapor (`Precipitable_Water(cm)`, unit `cm`) with `state_class: measurement`, `today_series`, and `recent_points_24h`.
+  - `aerosol_type`: categorical `ENUM` sensor (`clean`, `dust`, `mixed`, `urban_smoke`, `elevated`) with translated states, `air_clarity`, and `dust_alert` (`AOD >= 0.20` and `α < 0.75`) for mineral-dust / calima automations.
+- **Manual refresh button (`button.py`):** diagnostic `Refresh data` button entity (`Platform.BUTTON`) to trigger an immediate poll (bypassing backoff delay).
+- **Config entry diagnostics (`diagnostics.py`):** exports coordinator health, circuit breaker state, active window (7 vs 30 days), detected/active channels, slot counts, and site cache timestamp with `email` redacted.
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** runs unit tests (Python 3.12 & 3.13), JSON/syntax checks, HACS validation (`hacs/action`), and `hassfest` on every push and PR.
+- **Upgraded observatory dashboard (`dashboards/aeronet.yaml`):** modern Home Assistant `sections` layout with AOD severity gauge, aerosol type / Ångström / precipitable water tiles, spectral AOD(λ) curve, 24 h AOD with turbidity threshold annotations, dual-axis Ångström + PWV 24 h chart, 7-day statistics, and manual refresh button.
+
 ## [0.7.4] - 2026-12-27
 
 ### Fixed

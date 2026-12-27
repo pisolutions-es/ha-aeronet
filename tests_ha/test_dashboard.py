@@ -19,16 +19,22 @@ KNOWN_ENTITIES = {
     "sensor.aeronet_valladolid_aod",
     "sensor.aeronet_valladolid_aod_media_24h",
     "sensor.aeronet_valladolid_aod_media_diaria",
+    "sensor.aeronet_valladolid_exponente_de_angstrom_440_870_nm",
+    "sensor.aeronet_valladolid_agua_precipitable",
+    "sensor.aeronet_valladolid_tipo_de_aerosol",
     "sensor.aeronet_valladolid_ultimo_dato",
     "sensor.aeronet_valladolid_latitud",
     "sensor.aeronet_valladolid_longitud",
     "sensor.aeronet_valladolid_elevacion",
     "select.aeronet_valladolid_station",
+    "button.aeronet_valladolid_actualizar_datos",
     "update.nasa_aeronet_update",
 }
 CHANNEL_RE = re.compile(r"sensor\.aeronet_valladolid_aod_(\d+)nm$")
-NATIVE_CARDS = {"glance", "entities", "statistics-graph", "history-graph",
-                "divider"}
+NATIVE_CARDS = {
+    "glance", "entities", "statistics-graph", "history-graph",
+    "divider", "heading", "tile", "gauge",
+}
 
 
 @pytest.fixture(scope="module")
@@ -72,7 +78,11 @@ def test_dashboard_is_a_lovelace_config(dashboard):
     views = dashboard.get("views")
     assert isinstance(views, list) and views, "at least one view is required"
     for view in views:
-        assert isinstance(view.get("cards"), list) and view["cards"]
+        has_cards = isinstance(view.get("cards"), list) and bool(view["cards"])
+        has_sections = (
+            isinstance(view.get("sections"), list) and bool(view["sections"])
+        )
+        assert has_cards or has_sections, "view must have cards or sections"
 
 
 def test_cards_are_known_types(dashboard):
@@ -97,7 +107,9 @@ def test_every_referenced_entity_exists_for_the_example_station(dashboard):
     refs = set(_entity_refs(dashboard))
     assert refs, "the dashboard references no entities"
     for entity_id in refs:
-        assert entity_id.startswith(("sensor.", "select.", "update.")), entity_id
+        assert entity_id.startswith(
+            ("sensor.", "select.", "button.", "update.")
+        ), entity_id
         if CHANNEL_RE.match(entity_id):
             continue
         assert entity_id in KNOWN_ENTITIES, f"unknown entity {entity_id}"

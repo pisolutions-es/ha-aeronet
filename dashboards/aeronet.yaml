@@ -1,14 +1,13 @@
 # =============================================================================
-# NASA AERONET - Lovelace dashboard (integration v0.7.0)
+# NASA AERONET - Observatory Lovelace dashboard (integration v0.8.0)
 # =============================================================================
-# Ready-to-use dashboard for the NASA AERONET custom integration.
+# Modern Home Assistant Sections dashboard for the NASA AERONET integration.
 #
 # HOW TO USE
 #   Option A (UI, no file access needed):
-#     Settings -> Dashboards -> Add dashboard -> Webpage/empty dashboard,
+#     Settings -> Dashboards -> Add dashboard -> Empty dashboard,
 #     open it, three-dot menu -> "Edit dashboard" -> three-dot menu ->
-#     "Raw configuration editor", paste the content of this file (from the
-#     `title:` line down) and save.
+#     "Raw configuration editor", paste from the `title:` line down and save.
 #   Option B (YAML mode dashboard):
 #     Copy this file to <config>/dashboards/aeronet.yaml and register it:
 #       service: lovelace/dashboards/create
@@ -21,233 +20,319 @@
 #         icon: mdi:weather-sunny
 #
 # STATION SUBSTITUTION
-#   Every entity below is written for the station **Valladolid**, whose slug
-#   is `aeronet_valladolid`. If your station is e.g. Madrid, replace
-#   `aeronet_valladolid` with `aeronet_madrid` everywhere.
-#   Entity ids are fixed once created in Home Assistant, so if your instance
-#   was created with a different UI language, look the ids up in
-#   Settings -> Devices & services -> NASA AERONET -> Entities.
+#   Every entity below is written for **Valladolid** (`aeronet_valladolid`,
+#   Spanish UI entity ids). For another station or UI language, substitute the
+#   slug and verify entity ids in Settings -> Devices & services -> NASA AERONET.
 #
 # WHICH ATTRIBUTE FEEDS WHICH CARD
-#   entities / glance ....... sensor states (no attributes involved);
-#                            one row shows `angstrom_440_870` (attribute)
+#   tile / gauge / glance ... native sensor states (AOD, Ångström, PWV,
+#                             aerosol classification, 24 h & daily means)
 #   statistics-graph ........ long-term statistics (state_class = measurement,
-#                            recorded by the recorder; NOT attributes)
+#                             recorded by the recorder; NOT attributes)
 #   history-graph ........... recorder state history of the entities
-#   ApexCharts spectrum ..... attribute `spectrum`  -> [[340, 0.043], ...]
-#                            (ordered by wavelength, numeric nm)
-#                            fallback: `channels_latest` -> {"AOD 340nm": 0.043}
+#   ApexCharts spectrum ..... attribute `spectrum` -> [[340, 0.043], ...]
+#                             fallback: `channels_latest` -> {"AOD 340nm": 0.043}
 #   ApexCharts 24 h ......... attribute `recent_points_24h` -> [[iso, value]]
-#                            fallback: `today_series` -> [[iso, value]]
+#                             fallback: `today_series` -> [[iso, value]]
 #
 # REQUIREMENTS
-#   - Native cards (entities, glance, statistics-graph, history-graph): none,
-#     they ship with Home Assistant. Recorder must be enabled (it is by
-#     default) for statistics-graph and history-graph.
-#   - The two ApexCharts cards at the bottom are OPTIONAL and need the
-#     community card **apexcharts-card** installed through HACS
-#     (https://github.com/RomRider/apexcharts-card). Delete those two cards
-#     if you do not use HACS; everything else keeps working.
-#   - The `update.nasa_aeronet_update` entity is the HACS update entity for
-#     this repository; it only exists if the integration was installed
-#     through HACS. Remove it from the entities card otherwise.
+#   - Native cards (heading, tile, gauge, glance, entities, statistics-graph,
+#     history-graph): built into Home Assistant.
+#   - ApexCharts cards are OPTIONAL and require HACS + apexcharts-card
+#     (https://github.com/RomRider/apexcharts-card). Delete the ApexCharts
+#     section if you do not use HACS; native cards still cover every metric.
 # =============================================================================
 
 title: NASA AERONET
 views:
-  - title: AERONET
+  - title: Observatorio
     path: aeronet
     icon: mdi:weather-sunny
-    cards:
-      # ---------------------------------------------------------------- header
-      # Live values. `sensor.aeronet_valladolid_aod` is the main 500 nm AOD.
-      - type: glance
-        title: AOD actual
-        show_name: true
-        show_icon: true
-        show_state: true
-        columns: 4
-        entities:
-          - entity: sensor.aeronet_valladolid_aod
+    type: sections
+    max_columns: 3
+    sections:
+      # -------------------------------------------- 1. Atmospheric hero & KPIs
+      - type: grid
+        cards:
+          - type: heading
+            heading: Estado atmosférico
+            heading_style: title
+            icon: mdi:weather-sunny
+          - type: gauge
+            entity: sensor.aeronet_valladolid_aod
             name: AOD 500 nm
-          - entity: sensor.aeronet_valladolid_aod_media_24h
-            name: Media 24 h
-          - entity: sensor.aeronet_valladolid_aod_media_diaria
-            name: Media diaria
-          - entity: sensor.aeronet_valladolid_ultimo_dato
-            name: Último dato
-
-      # Station picker, station metadata and the HACS update entity.
-      # `select.aeronet_valladolid_station` switches stations at runtime and
-      # re-polls NASA immediately. The Ångström row reads an ATTRIBUTE of the
-      # main AOD sensor (derived from 440/870 nm; empty when a channel is
-      # missing), not an entity of its own.
-      - type: entities
-        title: Estación y estado
-        show_header_toggle: false
-        entities:
-          - entity: select.aeronet_valladolid_station
-            name: Estación
-          - entity: sensor.aeronet_valladolid_latitud
-          - entity: sensor.aeronet_valladolid_longitud
-          - entity: sensor.aeronet_valladolid_elevacion
-          - type: divider
-          - entity: sensor.aeronet_valladolid_aod
-            name: Exponente de Ångström (440–870 nm)
-            attribute: angstrom_440_870
-            icon: mdi:alpha-a-circle-outline
-          - type: divider
-          # Optional: HACS-only update entity. Delete this line when the
-          # integration was installed manually.
-          - entity: update.nasa_aeronet_update
-            name: Actualización (HACS)
-
-      # -------------------------------------------------- native: 7 day stats
-      # Long-term statistics (recorder) of the main AOD, hourly resolution,
-      # 7 days. No HACS needed. Mean/min/max come from the `measurement`
-      # state_class the integration sets on this sensor.
-      - type: statistics-graph
-        title: AOD 500 nm · 7 días (estadísticas)
-        chart_type: line
-        period: hour
-        days_to_show: 7
-        stat_types:
-          - mean
-          - max
-        entities:
-          - entity: sensor.aeronet_valladolid_aod
-            name: AOD 500 nm
-
-      # Same card for the spectral channels: one line per wavelength.
-      # Remove the channels your station does not report (the integration
-      # only creates entities for wavelengths actually present in the data).
-      - type: statistics-graph
-        title: Canales AOD · 7 días (estadísticas)
-        chart_type: line
-        period: hour
-        days_to_show: 7
-        stat_types:
-          - mean
-        entities:
-          - entity: sensor.aeronet_valladolid_aod_340nm
-            name: 340 nm
-          - entity: sensor.aeronet_valladolid_aod_380nm
-            name: 380 nm
-          - entity: sensor.aeronet_valladolid_aod_440nm
-            name: 440 nm
-          - entity: sensor.aeronet_valladolid_aod_675nm
-            name: 675 nm
-          - entity: sensor.aeronet_valladolid_aod_870nm
-            name: 870 nm
-          - entity: sensor.aeronet_valladolid_aod_1020nm
-            name: 1020 nm
-          - entity: sensor.aeronet_valladolid_aod_1640nm
-            name: 1640 nm
-
-      # ------------------------------------------------- native: 24 h history
-      # Recorder state history (not statistics): raw sensor states of the
-      # selected channels over the last 24 hours.
-      - type: history-graph
-        title: Canales AOD · 24 h (histórico)
-        hours_to_show: 24
-        refresh_interval: 0
-        entities:
-          - entity: sensor.aeronet_valladolid_aod_440nm
-            name: 440 nm
-          # 500 nm is the main sensor, not a channel entity (no _aod_500nm).
-          - entity: sensor.aeronet_valladolid_aod
-            name: 500 nm
-          - entity: sensor.aeronet_valladolid_aod_870nm
-            name: 870 nm
-          - entity: sensor.aeronet_valladolid_aod_1020nm
-            name: 1020 nm
-
-      # Main AOD over 24 h, plus the daily mean series for context.
-      - type: history-graph
-        title: AOD 500 nm · 24 h (histórico)
-        hours_to_show: 24
-        refresh_interval: 0
-        entities:
-          - entity: sensor.aeronet_valladolid_aod
-            name: AOD 500 nm
-          - entity: sensor.aeronet_valladolid_aod_media_24h
-            name: Media 24 h
-
-      # ------------------------------------------- OPTIONAL: ApexCharts cards
-      # Both cards below require HACS + apexcharts-card. Delete this block if
-      # you do not have HACS installed.
-      #
-      # Card 1 - AOD(lambda) spectrum. Data source: the `spectrum` attribute
-      # of the main AOD sensor, an ordered list of [wavelength_nm, value]
-      # pairs (e.g. [[340, 0.043], [380, 0.041], ...]). If the attribute is
-      # missing (older integration build), the card falls back to
-      # `channels_latest`, a {"AOD 340nm": 0.043, ...} map.
-      - type: custom:apexcharts-card
-        header:
-          title: Espectro AOD(λ)
-          show: true
-          show_states: false
-        graph_span: 1d
-        span:
-          end: minute
-        series:
-          - entity: sensor.aeronet_valladolid_aod
-            name: AOD
-            type: line
-            curve: straight
-            data_generator: |
-              const s = entity.attributes.spectrum;
-              if (Array.isArray(s) && s.length) {
-                return s.map((p) => [Number(p[0]), Number(p[1])]);
-              }
-              const m = entity.attributes.channels_latest || {};
-              return Object.entries(m)
-                .map(([k, v]) => [Number((k.match(/(\d+)\s*nm/) || [])[1]), Number(v)])
-                .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
-        apex_config:
-          chart:
-            height: 320
-          xaxis:
-            type: numeric
-            title:
-              text: λ (nm)
-          yaxis:
-            title:
-              text: AOD
             min: 0
-          tooltip:
-            x:
-              formatter: |
-                function (val) { return `${Math.round(val)} nm`; }
+            max: 0.8
+            needle: true
+            severity:
+              green: 0
+              yellow: 0.15
+              red: 0.35
+          - type: tile
+            entity: sensor.aeronet_valladolid_tipo_de_aerosol
+            name: Tipo de aerosol
+            color: amber
+          - type: tile
+            entity: sensor.aeronet_valladolid_exponente_de_angstrom_440_870_nm
+            name: Ångström (440–870 nm)
+            color: deep-purple
+          - type: tile
+            entity: sensor.aeronet_valladolid_agua_precipitable
+            name: Agua precipitable
+            color: light-blue
+          - type: glance
+            title: Resumen AOD
+            show_name: true
+            show_icon: true
+            show_state: true
+            columns: 3
+            entities:
+              - entity: sensor.aeronet_valladolid_aod_media_24h
+                name: Media 24 h
+              - entity: sensor.aeronet_valladolid_aod_media_diaria
+                name: Media diaria
+              - entity: sensor.aeronet_valladolid_ultimo_dato
+                name: Último dato
 
-      # Card 2 - 24 h time series of the main AOD. Data source: the
-      # `recent_points_24h` attribute, a list of [ISO-8601 UTC timestamp,
-      # value] pairs. `today_series` is used as a fallback (current UTC day).
-      - type: custom:apexcharts-card
-        header:
-          title: AOD 500 nm · 24 h
-          show: true
-          show_states: true
-          colorize_states: true
-        graph_span: 24h
-        span:
-          end: minute
-        series:
-          - entity: sensor.aeronet_valladolid_aod
-            name: AOD
-            type: line
-            curve: smooth
-            data_generator: |
-              const pts = entity.attributes.recent_points_24h
-                || entity.attributes.today_series
-                || [];
-              return pts.map((p) => [new Date(p[0]).getTime(), Number(p[1])]);
-        apex_config:
-          chart:
-            height: 300
-          yaxis:
-            min: 0
-            title:
-              text: AOD
-          xaxis:
-            type: datetime
+      # -------------------------------------- 2. Spectrum & 24 h (ApexCharts)
+      # Optional section requiring HACS + apexcharts-card.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Espectro y dinámica 24 h
+            heading_style: title
+            icon: mdi:chart-bell-curve-cumulative
+          # AOD(lambda) spectrum from `spectrum` (fallback: `channels_latest`).
+          - type: custom:apexcharts-card
+            header:
+              title: Espectro AOD(λ) · 340–1640 nm
+              show: true
+              show_states: false
+            graph_span: 1d
+            span:
+              end: minute
+            series:
+              - entity: sensor.aeronet_valladolid_aod
+                name: AOD(λ)
+                type: area
+                curve: smooth
+                color: "#f59e0b"
+                stroke_width: 3
+                opacity: 0.25
+                data_generator: |
+                  const s = entity.attributes.spectrum;
+                  if (Array.isArray(s) && s.length) {
+                    return s.map((p) => [Number(p[0]), Number(p[1])]);
+                  }
+                  const m = entity.attributes.channels_latest || {};
+                  return Object.entries(m)
+                    .map(([k, v]) => [Number((k.match(/(\d+)\s*nm/) || [])[1]), Number(v)])
+                    .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+            apex_config:
+              chart:
+                height: 280
+              markers:
+                size: 4
+              xaxis:
+                type: numeric
+                title:
+                  text: λ (nm)
+              yaxis:
+                title:
+                  text: AOD
+                min: 0
+              tooltip:
+                x:
+                  formatter: |
+                    function (val) { return `${Math.round(val)} nm`; }
+
+          # 24 h AOD time series from `recent_points_24h` (fallback: `today_series`)
+          # with atmospheric turbidity threshold lines.
+          - type: custom:apexcharts-card
+            header:
+              title: AOD 500 nm · 24 h
+              show: true
+              show_states: true
+              colorize_states: true
+            graph_span: 24h
+            span:
+              end: minute
+            series:
+              - entity: sensor.aeronet_valladolid_aod
+                name: AOD 500 nm
+                type: area
+                curve: smooth
+                color: "#38bdf8"
+                stroke_width: 2.5
+                opacity: 0.22
+                data_generator: |
+                  const pts = entity.attributes.recent_points_24h
+                    || entity.attributes.today_series
+                    || [];
+                  return pts.map((p) => [new Date(p[0]).getTime(), Number(p[1])]);
+            apex_config:
+              chart:
+                height: 260
+              annotations:
+                yaxis:
+                  - y: 0.1
+                    borderColor: "#22c55e"
+                    label:
+                      text: Limpio (<0.10)
+                  - y: 0.2
+                    borderColor: "#f59e0b"
+                    label:
+                      text: Calima / Moderado (0.20)
+                  - y: 0.4
+                    borderColor: "#ef4444"
+                    label:
+                      text: Turbio (0.40)
+              yaxis:
+                min: 0
+                title:
+                  text: AOD
+              xaxis:
+                type: datetime
+
+          # Dual-axis 24 h particle size (Ångström) vs moisture (PWV).
+          - type: custom:apexcharts-card
+            header:
+              title: Ångström (440–870) y Agua precipitable · 24 h
+              show: true
+              show_states: true
+              colorize_states: true
+            graph_span: 24h
+            span:
+              end: minute
+            yaxis:
+              - id: angstrom
+                decimals: 2
+                apex_config:
+                  title:
+                    text: α (440–870)
+              - id: pwv
+                opposite: true
+                min: 0
+                decimals: 2
+                apex_config:
+                  title:
+                    text: PWV (cm)
+            series:
+              - entity: sensor.aeronet_valladolid_exponente_de_angstrom_440_870_nm
+                name: α(440–870)
+                yaxis_id: angstrom
+                type: line
+                curve: smooth
+                color: "#a855f7"
+                stroke_width: 2.5
+                data_generator: |
+                  const pts = entity.attributes.recent_points_24h || [];
+                  return pts.map((p) => [new Date(p[0]).getTime(), Number(p[1])]);
+              - entity: sensor.aeronet_valladolid_agua_precipitable
+                name: Agua precipitable (cm)
+                yaxis_id: pwv
+                type: area
+                curve: smooth
+                color: "#0ea5e9"
+                stroke_width: 2
+                opacity: 0.18
+                data_generator: |
+                  const pts = entity.attributes.recent_points_24h
+                    || entity.attributes.today_series
+                    || [];
+                  return pts.map((p) => [new Date(p[0]).getTime(), Number(p[1])]);
+            apex_config:
+              chart:
+                height: 260
+              xaxis:
+                type: datetime
+
+      # -------------------------------------- 3. 7-day trends & multispectral
+      - type: grid
+        cards:
+          - type: heading
+            heading: Tendencias 7 días y canales
+            heading_style: title
+            icon: mdi:chart-timeline-variant
+          - type: statistics-graph
+            title: AOD 500 nm · 7 días (media y máx)
+            chart_type: line
+            period: hour
+            days_to_show: 7
+            stat_types:
+              - mean
+              - max
+            entities:
+              - entity: sensor.aeronet_valladolid_aod
+                name: AOD 500 nm
+          - type: statistics-graph
+            title: Ångström y Agua precipitable · 7 días
+            chart_type: line
+            period: hour
+            days_to_show: 7
+            stat_types:
+              - mean
+            entities:
+              - entity: sensor.aeronet_valladolid_exponente_de_angstrom_440_870_nm
+                name: Ångström (440–870)
+              - entity: sensor.aeronet_valladolid_agua_precipitable
+                name: Agua precipitable (cm)
+          - type: statistics-graph
+            title: Canales AOD · 7 días
+            chart_type: line
+            period: hour
+            days_to_show: 7
+            stat_types:
+              - mean
+            entities:
+              - entity: sensor.aeronet_valladolid_aod_340nm
+                name: 340 nm
+              - entity: sensor.aeronet_valladolid_aod_380nm
+                name: 380 nm
+              - entity: sensor.aeronet_valladolid_aod_440nm
+                name: 440 nm
+              - entity: sensor.aeronet_valladolid_aod_675nm
+                name: 675 nm
+              - entity: sensor.aeronet_valladolid_aod_870nm
+                name: 870 nm
+              - entity: sensor.aeronet_valladolid_aod_1020nm
+                name: 1020 nm
+              - entity: sensor.aeronet_valladolid_aod_1640nm
+                name: 1640 nm
+          - type: history-graph
+            title: Canales AOD · 24 h (histórico)
+            hours_to_show: 24
+            refresh_interval: 0
+            entities:
+              - entity: sensor.aeronet_valladolid_aod_440nm
+                name: 440 nm
+              # 500 nm is the main sensor, not a channel entity (no _aod_500nm).
+              - entity: sensor.aeronet_valladolid_aod
+                name: 500 nm
+              - entity: sensor.aeronet_valladolid_aod_870nm
+                name: 870 nm
+              - entity: sensor.aeronet_valladolid_aod_1020nm
+                name: 1020 nm
+
+      # ----------------------------------------------- 4. Station & controls
+      - type: grid
+        cards:
+          - type: heading
+            heading: Estación y control
+            heading_style: title
+            icon: mdi:satellite-uplink
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: select.aeronet_valladolid_station
+                name: Estación
+              - entity: button.aeronet_valladolid_actualizar_datos
+                name: Actualizar ahora
+              - type: divider
+              - entity: sensor.aeronet_valladolid_latitud
+              - entity: sensor.aeronet_valladolid_longitud
+              - entity: sensor.aeronet_valladolid_elevacion
+              - type: divider
+              # Optional: HACS-only update entity.
+              - entity: update.nasa_aeronet_update
+                name: Actualización (HACS)

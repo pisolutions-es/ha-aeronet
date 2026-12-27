@@ -17,6 +17,9 @@ Adding the integration creates an "AERONET · <station>" device with:
 | `sensor.aeronet_<station>_ssa_<nm>nm` | One sensor per SSA wavelength channel (typically 440/675/870/1020 nm) when the SSA product is enabled; the preferred channel stays in `sensor.aeronet_<station>_ssa`. |
 | `sensor.aeronet_<station>_aod_24h_mean` | Mean AOD from the last 24 hours. Attributes always include `window`: `last_24h` when the mean is computed from points inside the last 24 h, `last_day_with_data` (+ `window_date`) when the station has not reported within 24 h — the value then covers that older day — or `no_data`. Automations that assume recency should check `window`. |
 | `sensor.aeronet_<station>_aod_daily` | Today's partial daily average (AERONET AVG=20). Includes `daily_series_7d` attribute with the last 7 daily averages. |
+| `sensor.aeronet_<station>_angstrom_440_870` | Ångström exponent α(440–870 nm) with `state_class: measurement` and `recent_points_24h` (prefers AERONET's CSV regression column with two-wavelength fallback). |
+| `sensor.aeronet_<station>_precipitable_water` | Atmospheric precipitable water vapor in `cm` (`Precipitable_Water(cm)`) with `today_series` and `recent_points_24h`. |
+| `sensor.aeronet_<station>_aerosol_type` | Categorical aerosol regime (`clean`, `dust`, `mixed`, `urban_smoke`, `elevated`) with `air_clarity` and `dust_alert` (`AOD >= 0.20` & `α < 0.75`). |
 | `sensor.aeronet_<station>_sda_fine` | SDA Fine Mode AOD at 500nm (Fine_Mode_AOD_500nm). Includes a `sda_fine_series_24h` attribute with the last 24 h. Only present if SDA product is enabled. |
 | `sensor.aeronet_<station>_sda_coarse` | SDA Coarse Mode AOD at 500nm (Coarse_Mode_AOD_500nm). Includes `fine_mode_fraction` and `sda_coarse_series_24h` (last 24 h) attributes. Only present if SDA product is enabled. |
 | `sensor.aeronet_<station>_ssa` | Single Scattering Albedo, preferred wavelength 440nm. Includes `wavelength` attribute. Only present if SSA product is enabled. |
@@ -24,6 +27,9 @@ Adding the integration creates an "AERONET · <station>" device with:
 | `sensor.aeronet_<station>_last_data` | Timestamp of the latest data point (UTC internally; shown in your local time via the `timestamp` device class) |
 | `sensor.aeronet_<station>_latitude/longitude/elevation` | Station location |
 | `select.aeronet_<station>_station` | Dropdown to switch stations at runtime |
+| `button.aeronet_<station>_refresh` | Diagnostic button to trigger an immediate poll (bypasses backoff delay) |
+
+Config entry **Diagnostics** (`Download diagnostics` on the integration card) export coordinator health, circuit breaker state, active data window (7 vs 30 days), detected/active channels, and site-list cache timestamp with `email` redacted.
 
 Product selection is configured per integration instance. Default: AOD only.
 
@@ -226,11 +232,13 @@ Two suites, deliberately separated:
 
 ```
 # 1. Fast, stdlib-only suite against a hand-written HA stub
-python3 -m unittest discover -s tests        # 257 tests
+python3 -m unittest discover -s tests        # 267 tests
 
 # 2. Real Home Assistant 2026.10.4 (Python 3.14 venv, uv)
 .venv-ha/bin/python -m pytest tests_ha       # 22 tests
 ```
+
+GitHub Actions CI (`.github/workflows/ci.yml`) runs the stdlib suite, syntax/JSON checks, `hacs/action`, and `hassfest` on every push and pull request.
 
 `tests/` (257 tests) covers real fixtures (active v3921 station list,
 Valladolid data across all products and all wavelength channels
