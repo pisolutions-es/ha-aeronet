@@ -581,6 +581,12 @@ class EntityDefinitionTests(unittest.TestCase):
         from custom_components.aeronet import sensor as sm
         for product, descs in sm.PRODUCT_SENSORS.items():
             for desc in descs:
+                if getattr(desc, "device_class", None) == "enum":
+                    # Categorical enum sensors (e.g. aerosol_type) do not carry
+                    # numeric state_class or display precision.
+                    self.assertIsNone(getattr(desc, "state_class", None))
+                    self.assertTrue(getattr(desc, "options", None))
+                    continue
                 self.assertEqual(desc.state_class, "measurement",
                                  f"{product}/{desc.key} has no state_class")
                 self.assertIsNotNone(desc.suggested_display_precision,

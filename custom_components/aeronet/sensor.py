@@ -29,14 +29,19 @@ from .const import (
 )
 from .coordinators import AeronetDataCoordinator, active_channels
 from .parsers import (
+    AEROSOL_REGIMES,
+    ANGSTROM_SLOT,
+    PWV_SLOT,
     SDA_COARSE_SLOT,
     SDA_FINE_SLOT,
     SSA_SLOT,
     VOL_SLOT,
     angstrom_440_870,
+    angstrom_440_870_value,
     channel_label,
     channel_nm,
     channel_spectrum,
+    classify_aerosol,
     daily_series,
     latest_point,
     latest_timestamp,
@@ -113,6 +118,28 @@ PRODUCT_SENSORS: dict[str, tuple[SensorEntityDescription, ...]] = {
             translation_key="aod_daily",
             state_class=SensorStateClass.MEASUREMENT,
             suggested_display_precision=4,
+        ),
+        SensorEntityDescription(
+            key="angstrom_440_870",
+            translation_key="angstrom_440_870",
+            icon="mdi:alpha-a-circle-outline",
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=2,
+        ),
+        SensorEntityDescription(
+            key="precipitable_water",
+            translation_key="precipitable_water",
+            icon="mdi:water-percent",
+            native_unit_of_measurement="cm",
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=2,
+        ),
+        SensorEntityDescription(
+            key="aerosol_type",
+            translation_key="aerosol_type",
+            icon="mdi:weather-dust",
+            device_class=SensorDeviceClass.ENUM,
+            options=list(AEROSOL_REGIMES),
         ),
     ),
     PRODUCT_SDA: (
@@ -364,6 +391,14 @@ class AeronetSensor(CoordinatorEntity, SensorEntity):
         if key == "aod_daily":
             p = latest_value(data, "aod_daily", hours=26)
             return round(p.aod, 4) if p else None
+        if key == "angstrom_440_870":
+            val, _ = angstrom_440_870_value(data)
+            return val
+        if key == "precipitable_water":
+            p = latest_value(data, PWV_SLOT, hours=None)
+            return round(p.aod, 3) if p else None
+        if key == "aerosol_type":
+            return classify_aerosol(data)["regime"]
         if key == "sda_fine":
             p = latest_value(data, SDA_FINE_SLOT, hours=24)
             return round(p.aod, 4) if p else None
@@ -410,6 +445,28 @@ class AeronetSensor(CoordinatorEntity, SensorEntity):
             })
         if key == "aod_daily":
             return {"daily_series_7d": last_days_series(data, "aod_daily")}
+        if key == "angstrom_440_870":
+            _, src = angstrom_440_870_value(data)
+            series = data.values.get(ANGSTROM_SLOT) or []
+            return apply_series_budget({
+                "source": src,
+                "recent_points_24h": points_recent(series, hours=24),
+            })
+        if key == "precipitable_water":
+            series = data.values.get(PWV_SLOT) or []
+            return apply_series_budget({
+                "today_series": points_today(series),
+                "recent_points_24h": points_recent(series, hours=24),
+            })
+        if key == "aerosol_type":
+            info = classify_aerosol(data)
+            return {
+                "aod_500": info["aod_500"],
+                "angstrom_440_870": info["angstrom_440_870"],
+                "air_clarity": info["air_clarity"],
+                "dust_alert": info["dust_alert"],
+                "fine_mode_fraction": info["fine_mode_fraction"],
+            }
         if key == "aod_24h":
             # v0.6.0 (review M4): make the staleness visible. A mean over
             # "the last day with data" may be weeks old for campaign

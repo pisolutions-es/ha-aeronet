@@ -128,6 +128,7 @@ def install() -> None:
         class Platform(str, enum.Enum):
             SENSOR = "sensor"
             SELECT = "select"
+            BUTTON = "button"
         const.Platform = Platform
     if not hasattr(const, "EntityCategory"):
         class EntityCategory(str, enum.Enum):
@@ -239,6 +240,7 @@ def install() -> None:
     if not hasattr(sensor_c, "SensorDeviceClass"):
         class SensorDeviceClass(str, enum.Enum):
             DISTANCE = "distance"
+            ENUM = "enum"
             TIMESTAMP = "timestamp"
         class SensorStateClass(str, enum.Enum):
             MEASUREMENT = "measurement"

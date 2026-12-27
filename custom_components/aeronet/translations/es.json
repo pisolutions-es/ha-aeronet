@@ -48,6 +48,22 @@
       "aod_daily": {
         "name": "AOD media diaria"
       },
+      "angstrom_440_870": {
+        "name": "Exponente de Ångström (440–870 nm)"
+      },
+      "precipitable_water": {
+        "name": "Agua precipitable"
+      },
+      "aerosol_type": {
+        "name": "Tipo de aerosol",
+        "state": {
+          "clean": "Limpio",
+          "dust": "Polvo mineral (Calima)",
+          "mixed": "Mixto",
+          "urban_smoke": "Urbano / Humo",
+          "elevated": "Elevado"
+        }
+      },
       "sda_fine": {
         "name": "SDA profundidad óptica de aerosol modo fino"
       },

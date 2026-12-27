@@ -83,6 +83,11 @@ class FakeClient:
         data = parsers.parse_data_csv(
             _fixture("valladolid_aod_all.csv"),
             expected_site=site,
+            column_sets={
+                "aod": parsers.AOD_COLUMNS,
+                parsers.PWV_SLOT: parsers.PWV_COLUMNS,
+                parsers.ANGSTROM_SLOT: parsers.ANGSTROM_COLUMNS,
+            },
             channel_families=("aod",),
         )
         return _shift(data, now)
@@ -191,10 +196,13 @@ async def test_every_measurement_sensor_is_statistics_eligible(hass, fake_client
         assert try_parse_enum(SensorStateClass, state_class) is not None, (
             f"{entry_entity.entity_id} has an unparseable state_class"
         )
-        assert ATTR_UNIT_OF_MEASUREMENT not in state.attributes, (
-            f"{entry_entity.entity_id} must not declare a unit "
-            "(AOD is dimensionless)"
-        )
+        if entry_entity.unique_id.endswith("_precipitable_water"):
+            assert state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) == "cm"
+        else:
+            assert ATTR_UNIT_OF_MEASUREMENT not in state.attributes, (
+                f"{entry_entity.entity_id} must not declare a unit "
+                "(AOD/Ångström are dimensionless)"
+            )
         checked += 1
     assert checked >= 8, f"only {checked} statistics-eligible sensors found"
 
