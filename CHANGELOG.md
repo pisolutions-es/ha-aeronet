@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 Releases before v0.5.0 are described in the [GitHub releases](https://github.com/pisolutions-es/ha-aeronet/releases).
 
+## [0.7.4] - 2026-12-27
+
+### Fixed
+
+- **HACS installation/update metadata file.** Renamed `.hacs.json` to `hacs.json` at the repository root so HACS recognizes the release as installable.
+
 ## [0.7.3] - 2026-12-20
 
 Code-quality review pass (2026-12). Entity ids, unique_ids, the published
